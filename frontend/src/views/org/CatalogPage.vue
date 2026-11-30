@@ -1,0 +1,526 @@
+<template>
+  <div class="app-container catalog-page">
+    <div class="catalog-grid">
+      <!-- 左：目录树 -->
+      <div class="app-card tree-card">
+        <div class="tree-head">
+          <span class="tree-title">{{ title }}</span>
+          <el-button type="text" icon="el-icon-plus" @click="openCreate(null)">新建根节点</el-button>
+        </div>
+        <div class="tree-actions">
+          <el-button size="mini" icon="el-icon-plus" :disabled="!current" @click="openCreate(current)">子节点</el-button>
+          <el-button size="mini" icon="el-icon-edit" :disabled="!current" @click="openEdit(current)">编辑</el-button>
+          <el-button size="mini" icon="el-icon-delete" type="danger" plain :disabled="!current" @click="removeCurrent">删除</el-button>
+        </div>
+        <div v-if="isRegion" class="tree-actions">
+          <el-button size="mini" plain icon="el-icon-magic-stick" @click="openBuild">一键建树</el-button>
+          <el-button size="mini" plain icon="el-icon-s-operation" @click="openMapping">编码映射</el-button>
+        </div>
+        <div class="tree-body">
+          <el-tree
+            ref="tree"
+            :key="treeKey"
+            class="org-tree"
+            node-key="id"
+            lazy
+            highlight-current
+            :load="loadNode"
+            :props="treeProps"
+            :expand-on-click-node="false"
+            @node-click="onNodeClick"
+          >
+            <span slot-scope="{ data }" class="tree-node">
+              <span class="node-name">{{ data.name }}</span>
+              <span class="node-code">{{ data.code }}</span>
+              <span v-if="data.deviceCount" class="node-count">{{ data.deviceCount }}</span>
+            </span>
+          </el-tree>
+        </div>
+      </div>
+
+      <!-- 右：节点下设备 -->
+      <div class="app-card content-card">
+        <div class="content-head">
+          <el-breadcrumb separator="/">
+            <el-breadcrumb-item v-for="p in path" :key="p.id">{{ p.name }}</el-breadcrumb-item>
+            <el-breadcrumb-item v-if="!current">未选择节点</el-breadcrumb-item>
+          </el-breadcrumb>
+          <div class="content-ops">
+            <el-input
+              v-model="query"
+              style="width: 180px"
+              placeholder="名称 / 国标编号"
+              prefix-icon="el-icon-search"
+              clearable
+              @keyup.enter.native="reloadDevices"
+              @clear="reloadDevices"
+            />
+            <el-select v-model="protocol" style="width: 110px" clearable placeholder="协议" @change="reloadDevices">
+              <el-option label="GB28181" value="gb28181" />
+              <el-option label="ONVIF" value="onvif" />
+            </el-select>
+            <el-select v-model="status" style="width: 100px" clearable placeholder="状态" @change="reloadDevices">
+              <el-option label="在线" value="online" />
+              <el-option label="离线" value="offline" />
+            </el-select>
+            <el-button type="primary" icon="el-icon-plus" :disabled="!current" @click="openPicker">添加设备</el-button>
+            <el-button type="danger" plain icon="el-icon-remove-outline" :disabled="!current || selection.length === 0" @click="unmountSelected">移除设备</el-button>
+            <el-button icon="el-icon-refresh-right" circle @click="loadDevices" />
+          </div>
+        </div>
+
+        <el-table
+          v-loading="devLoading"
+          :data="devices"
+          size="small"
+          border
+          :empty-text="current ? '该节点暂无设备，点击右上角添加' : '请选择左侧节点'"
+          @selection-change="onSelect"
+        >
+          <el-table-column type="selection" width="48" />
+          <el-table-column prop="name" label="设备名称" min-width="160" show-overflow-tooltip />
+          <el-table-column label="厂商" width="110">
+            <template v-slot:default="{ row }">{{ manufacturerMap[row.manufacturer] || row.manufacturer || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="协议" width="110">
+            <template v-slot:default="{ row }">{{ protocolLabel(row.protocol) }}</template>
+          </el-table-column>
+          <el-table-column label="设备类型" width="120">
+            <template v-slot:default="{ row }">{{ deviceTypeMap[row.deviceType] || row.deviceType || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90" align="center">
+            <template v-slot:default="{ row }">
+              <el-tag size="mini" :type="row.online ? 'success' : 'info'">{{ row.online ? '在线' : '离线' }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="channelCount" label="通道数" width="80" align="center" />
+          <el-table-column label="最近心跳" width="170">
+            <template v-slot:default="{ row }">{{ formatMs(row.lastSeen) }}</template>
+          </el-table-column>
+        </el-table>
+
+        <el-pagination
+          style="margin-top: 12px; text-align: right"
+          :current-page="page"
+          :page-size="count"
+          :page-sizes="[10, 15, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          :total="devTotal"
+          @size-change="onSizeChange"
+          @current-change="onPageChange"
+        />
+      </div>
+    </div>
+
+    <!-- 节点新增/编辑 -->
+    <el-dialog :title="nodeDialog.title" :visible.sync="nodeDialog.visible" width="420px" append-to-body>
+      <el-form :model="nodeDialog.form" label-width="80px" size="small">
+        <el-form-item label="编码" required>
+          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '区划码，如 110101' : '分组码'" />
+        </el-form-item>
+        <el-form-item label="名称" required>
+          <el-input v-model="nodeDialog.form.name" maxlength="64" />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number v-model="nodeDialog.form.sort" :min="0" :max="99999" controls-position="right" />
+        </el-form-item>
+      </el-form>
+      <div slot="footer">
+        <el-button size="small" @click="nodeDialog.visible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="nodeDialog.saving" @click="submitNode">保存</el-button>
+      </div>
+    </el-dialog>
+
+    <!-- 一键建树（仅区划） -->
+    <el-dialog v-if="isRegion" title="按区划编码一键建树" :visible.sync="build.visible" width="460px" append-to-body @open="loadProvinces">
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px"
+        title="选择到需要的层级后确认，系统会自动补齐上级区划节点（已存在的跳过）。" />
+      <el-form label-width="90px" size="small">
+        <el-form-item label="省/直辖市">
+          <el-select v-model="build.prov" filterable placeholder="请选择" style="width: 100%" @change="onProvChange">
+            <el-option v-for="p in build.provs" :key="p.code" :label="p.name" :value="p.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="市/地区">
+          <el-select v-model="build.city" filterable clearable placeholder="可选" style="width: 100%" @change="onCityChange">
+            <el-option v-for="c in build.cities" :key="c.code" :label="c.name" :value="c.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="区/县">
+          <el-select v-model="build.dist" filterable clearable placeholder="可选" style="width: 100%">
+            <el-option v-for="d in build.dists" :key="d.code" :label="d.name" :value="d.code" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div slot="footer">
+        <el-button size="small" @click="build.visible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="build.loading" @click="confirmBuild">确定建树</el-button>
+      </div>
+    </el-dialog>
+
+    <!-- 区划编码映射（仅区划） -->
+    <el-dialog v-if="isRegion" title="区划节点对外编码映射" :visible.sync="mapping.visible" width="640px" append-to-body @open="loadMappings">
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px"
+        title="上级平台指定区划节点国标码时在此配置；未配置则按默认规则推导。" />
+      <el-form :inline="true" size="mini">
+        <el-form-item label="区划编码">
+          <el-input v-model="mapping.form.regionCode" placeholder="如 530102" style="width: 140px" />
+        </el-form-item>
+        <el-form-item label="对外国标码">
+          <el-input v-model="mapping.form.gbCode" placeholder="20 位数字" maxlength="20" style="width: 220px" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" size="mini" :loading="mapping.saving" @click="saveMapping">保存</el-button>
+        </el-form-item>
+      </el-form>
+      <el-table v-loading="mapping.loading" :data="mapping.list" size="small" border height="320" empty-text="暂无映射">
+        <el-table-column prop="code" label="区划编码" width="150" />
+        <el-table-column prop="name" label="区划名称" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="gbCode" label="对外国标码" min-width="200" />
+        <el-table-column label="操作" width="80" align="center">
+          <template v-slot:default="{ row }">
+            <el-button type="text" icon="el-icon-delete" style="color: #EA4335" @click="removeMapping(row)" />
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <device-select-dialog :visible.sync="picker.visible" :exclude-ids="mountedIds" @confirm="onPicked" />
+  </div>
+</template>
+
+<script>
+import {
+  listChildren, createNode, updateNode, deleteNode,
+  listNodeDevices, mountDevices, unmountDevices,
+  buildFromCivilCode, civilChildren, listMappings, upsertMapping, deleteMapping
+} from '@/api/catalog'
+import { getDictMap } from '@/utils/dict'
+import DeviceSelectDialog from '@/components/DeviceSelectDialog.vue'
+
+export default {
+  name: 'CatalogPage',
+  components: { DeviceSelectDialog },
+  props: {
+    kind: { type: String, default: 'region' } // region | group
+  },
+  data() {
+    return {
+      treeKey: 0,
+      treeProps: { label: 'name', isLeaf: (data) => !data.hasChildren },
+      current: null,
+      nodeMap: {},
+      path: [],
+      devices: [],
+      devTotal: 0,
+      page: 1,
+      count: 15,
+      query: '',
+      protocol: '',
+      status: '',
+      selection: [],
+      mountedIds: [],
+      devLoading: false,
+      manufacturerMap: {},
+      deviceTypeMap: {},
+      nodeDialog: { visible: false, title: '', saving: false, mode: 'create', form: { code: '', name: '', sort: 0, parentId: null } },
+      build: { visible: false, loading: false, prov: '', city: '', dist: '', provs: [], cities: [], dists: [] },
+      mapping: { visible: false, loading: false, saving: false, list: [], form: { regionCode: '', gbCode: '' } },
+      picker: { visible: false }
+    }
+  },
+  computed: {
+    isRegion() { return this.kind === 'region' },
+    title() { return this.isRegion ? '行政区划' : '业务分组' }
+  },
+  mounted() {
+    getDictMap('manufacturer').then((m) => { this.manufacturerMap = m || {} })
+    getDictMap('device_type').then((m) => { this.deviceTypeMap = m || {} })
+  },
+  methods: {
+    protocolLabel(p) {
+      return { gb28181: 'GB28181', onvif: 'ONVIF' }[p] || '—'
+    },
+    formatMs(ms) {
+      if (!ms) return '—'
+      const d = new Date(ms)
+      const p = (n) => String(n).padStart(2, '0')
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    },
+    // ---- 树 ----
+    loadNode(node, resolve) {
+      const parentId = node.level === 0 ? undefined : node.data.id
+      listChildren(this.kind, { parentId })
+        .then((data) => {
+          const list = (data && data.list) || []
+          list.forEach((n) => { this.$set(this.nodeMap, n.id, { id: n.id, name: n.name, code: n.code, parentId: n.parentId, deviceCount: n.deviceCount }) })
+          resolve(list)
+        })
+        .catch(() => resolve([]))
+    },
+    onNodeClick(data) {
+      this.current = data
+      this.path = this.buildPath(data)
+      this.page = 1
+      this.loadDevices()
+    },
+    buildPath(node) {
+      const path = []
+      let cur = node
+      let guard = 0
+      while (cur && guard < 100) {
+        path.unshift({ id: cur.id, name: cur.name })
+        cur = cur.parentId != null ? this.nodeMap[cur.parentId] : null
+        guard++
+      }
+      return path
+    },
+    reloadTree() {
+      this.treeKey++
+      this.current = null
+      this.path = []
+      this.devices = []
+      this.devTotal = 0
+    },
+    // ---- 节点增删改 ----
+    openCreate(parent) {
+      this.nodeDialog = {
+        visible: true,
+        title: parent ? `新建${parent.name}的下级节点` : `新建${this.title}根节点`,
+        saving: false,
+        mode: 'create',
+        form: { code: '', name: '', sort: 0, parentId: parent ? parent.id : null }
+      }
+    },
+    openEdit(node) {
+      if (!node) return
+      this.nodeDialog = {
+        visible: true,
+        title: '编辑节点',
+        saving: false,
+        mode: 'edit',
+        form: { code: node.code, name: node.name, sort: node.sort || 0, parentId: node.parentId, id: node.id }
+      }
+    },
+    submitNode() {
+      const f = this.nodeDialog.form
+      if (!(f.code || '').trim()) { this.$message.warning('请输入编码'); return }
+      if (!(f.name || '').trim()) { this.$message.warning('请输入名称'); return }
+      this.nodeDialog.saving = true
+      const payload = { parentId: f.parentId, code: f.code.trim(), name: f.name.trim(), sort: Number(f.sort) || 0 }
+      const req = this.nodeDialog.mode === 'create'
+        ? createNode(this.kind, payload)
+        : updateNode(this.kind, f.id, payload)
+      req.then(() => {
+        this.$message.success('已保存')
+        this.nodeDialog.visible = false
+        this.reloadTree()
+      }).catch(() => {}).finally(() => { this.nodeDialog.saving = false })
+    },
+    removeCurrent() {
+      if (!this.current) return
+      this.$confirm(
+        `确定删除「${this.current.name}」？其下级节点会一并删除；仅解除设备挂载，不会删除设备本身。`,
+        '删除节点',
+        { type: 'warning', confirmButtonText: '删除' }
+      ).then(() => deleteNode(this.kind, this.current.id))
+        .then(() => { this.$message.success('已删除'); this.reloadTree() })
+        .catch(() => {})
+    },
+    // ---- 设备挂载 ----
+    reloadDevices() {
+      this.page = 1
+      this.loadDevices()
+    },
+    onSizeChange(val) { this.count = val; this.reloadDevices() },
+    onPageChange(val) { this.page = val; this.loadDevices() },
+    onSelect(rows) { this.selection = rows },
+    loadDevices() {
+      if (!this.current) { this.devices = []; this.devTotal = 0; this.selection = []; return }
+      this.devLoading = true
+      listNodeDevices(this.kind, this.current.id, {
+        page: this.page,
+        count: this.count,
+        query: this.query || undefined,
+        protocol: this.protocol || undefined,
+        status: this.status || undefined
+      })
+        .then((data) => {
+          this.devices = (data && data.list) || []
+          this.devTotal = (data && data.total) || 0
+          this.selection = []
+        })
+        .catch(() => {})
+        .finally(() => { this.devLoading = false })
+    },
+    openPicker() {
+      if (!this.current) return
+      // 取该节点已挂载设备 id 用于禁用勾选（最多 200）。
+      listNodeDevices(this.kind, this.current.id, { page: 1, count: 200 })
+        .then((data) => { this.mountedIds = ((data && data.list) || []).map((d) => d.id) })
+        .catch(() => { this.mountedIds = [] })
+        .finally(() => { this.picker.visible = true })
+    },
+    onPicked(rows) {
+      if (!this.current || !rows || rows.length === 0) return
+      const ids = rows.map((r) => r.id)
+      mountDevices(this.kind, this.current.id, ids)
+        .then(() => {
+          this.$message.success(`已挂载 ${ids.length} 台设备`)
+          if (this.current) this.current.deviceCount = (this.current.deviceCount || 0) + ids.length
+          this.loadDevices()
+        })
+        .catch(() => {})
+    },
+    unmountSelected() {
+      if (!this.current || this.selection.length === 0) return
+      const ids = this.selection.map((r) => r.id)
+      const names = this.selection.map((r) => r.name).join('、')
+      this.$confirm(`确定将 ${names} 从「${this.current.name}」移除？仅解除挂载，不会删除设备。`, '移除设备', { type: 'warning' })
+        .then(() => unmountDevices(this.kind, this.current.id, ids))
+        .then(() => {
+          this.$message.success('已移除')
+          if (this.current) this.current.deviceCount = Math.max(0, (this.current.deviceCount || 0) - ids.length)
+          this.loadDevices()
+        })
+        .catch(() => {})
+    },
+    // ---- 一键建树（区划） ----
+    openBuild() {
+      this.build.prov = ''
+      this.build.city = ''
+      this.build.dist = ''
+      this.build.cities = []
+      this.build.dists = []
+      this.build.visible = true
+    },
+    loadProvinces() {
+      civilChildren('').then((data) => { this.build.provs = (data && data.list) || [] }).catch(() => {})
+    },
+    onProvChange(code) {
+      this.build.city = ''
+      this.build.dist = ''
+      this.build.dists = []
+      civilChildren(code).then((data) => { this.build.cities = (data && data.list) || [] }).catch(() => {})
+    },
+    onCityChange(code) {
+      this.build.dist = ''
+      civilChildren(code).then((data) => { this.build.dists = (data && data.list) || [] }).catch(() => {})
+    },
+    confirmBuild() {
+      const code = this.build.dist || this.build.city || this.build.prov
+      if (!code) { this.$message.warning('请至少选择省级'); return }
+      this.build.loading = true
+      buildFromCivilCode(code)
+        .then((data) => {
+          const created = (data && data.created) || 0
+          this.$message.success(created > 0 ? `已创建 ${created} 个区划节点` : '区划节点已存在')
+          this.build.visible = false
+          this.reloadTree()
+        })
+        .catch(() => {}).finally(() => { this.build.loading = false })
+    },
+    // ---- 编码映射（区划） ----
+    openMapping() { this.mapping.visible = true },
+    loadMappings() {
+      this.mapping.loading = true
+      listMappings()
+        .then((data) => { this.mapping.list = (data && data.list) || [] })
+        .catch(() => {})
+        .finally(() => { this.mapping.loading = false })
+    },
+    saveMapping() {
+      const f = this.mapping.form
+      if (!(f.regionCode || '').trim() || !(f.gbCode || '').trim()) { this.$message.warning('请填写区划编码与对外国标码'); return }
+      this.mapping.saving = true
+      upsertMapping({ regionCode: f.regionCode.trim(), gbCode: f.gbCode.trim() })
+        .then(() => {
+          this.$message.success('已保存')
+          this.mapping.form = { regionCode: '', gbCode: '' }
+          this.loadMappings()
+        })
+        .catch(() => {}).finally(() => { this.mapping.saving = false })
+    },
+    removeMapping(row) {
+      this.$confirm(`确定删除区划「${row.name || row.code}」的对外编码映射？`, '删除映射', { type: 'warning' })
+        .then(() => deleteMapping(row.regionId))
+        .then(() => { this.$message.success('已删除'); this.loadMappings() })
+        .catch(() => {})
+    }
+  }
+}
+</script>
+
+<style lang="scss" scoped>
+@import '@/styles/variables.scss';
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  gap: $space3;
+  height: calc(100vh - 160px);
+}
+.tree-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: $space3;
+}
+.tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: $space2;
+  .tree-title { font-weight: 600; color: $textMain; }
+}
+.tree-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space1;
+  margin-bottom: $space2;
+}
+.tree-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid $borderColor;
+  padding-top: $space2;
+}
+.tree-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  .node-name { flex: 1; color: $textMain; }
+  .node-code { color: $textHint; font-size: $fontSizeXs; }
+  .node-count {
+    min-width: 20px;
+    padding: 0 6px;
+    height: 18px;
+    line-height: 18px;
+    text-align: center;
+    border-radius: 9px;
+    background: $activeBg;
+    color: $brandBlue;
+    font-size: $fontSizeXs;
+  }
+}
+.content-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: $space3;
+}
+.content-head {
+  display: flex;
+  flex-direction: column;
+  gap: $space2;
+  margin-bottom: $space2;
+}
+.content-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: $space2;
+}
+</style>

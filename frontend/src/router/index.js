@@ -15,6 +15,8 @@ import MediaSession from '@/views/mediaSession/index.vue'
 import RecordPlan from '@/views/recordPlan/index.vue'
 import CloudRecord from '@/views/cloudRecord/index.vue'
 import Infra from '@/views/infra/index.vue'
+import Region from '@/views/region/index.vue'
+import Group from '@/views/group/index.vue'
 import { primaryMenus } from '@/layout/menu'
 
 Vue.use(VueRouter)
@@ -31,7 +33,9 @@ const implemented = {
   '/storageNode': StorageNode,
   '/recordPlan': RecordPlan,
   '/cloudRecord': CloudRecord,
-  '/infra': Infra
+  '/infra': Infra,
+  '/region': Region,
+  '/group': Group
 }
 
 // 由菜单规范自动生成业务子路由（二级菜单项 = 一个页面）。

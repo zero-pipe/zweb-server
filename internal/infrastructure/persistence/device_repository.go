@@ -5,6 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
+	domcatalog "zweb-server/internal/domain/catalog"
 	"zweb-server/internal/domain/device"
 	"zweb-server/internal/infrastructure/persistence/model"
 )
@@ -174,9 +175,9 @@ func (r *DeviceRepository) DeleteDevice(id int64) error {
 		// 删区划/分组节点时 catalog 行由 region_id/group_id 的 FK CASCADE 自动清除（不动设备）。
 		if err := tx.Exec(
 			`DELETE FROM zws_catalog
-			  WHERE (target_type = 'device' AND target_id = ?)
-			     OR (target_type = 'channel' AND target_id IN (SELECT id FROM zws_channel WHERE device_id = ?))`,
-			id, id,
+			  WHERE (target_type = ? AND target_id = ?)
+			     OR (target_type = ? AND target_id IN (SELECT id FROM zws_channel WHERE device_id = ?))`,
+			domcatalog.TargetDevice, id, domcatalog.TargetChannel, id,
 		).Error; err != nil {
 			return err
 		}

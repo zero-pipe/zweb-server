@@ -11,6 +11,7 @@
 - **第 2 批设备/通道管理**：设备/通道 CRUD、数据字典、`/devices` 页
 - **第 3 批 GB28181（进行中）**：SIP 启动/REGISTER 鉴权/心跳/目录同步/报警位置落库/订阅开关与续订/心跳超时离线/DeviceInfo 自动补全/事件·报警页
 - **预览 + 录制与回放（E 切片）**：GB 预览取流 + Jessibuca 弹窗播放器；媒体/存储节点与会话；**设备维度连续录制**（复用预览→ZCS 拉流落 PS）+ 云端录像按通道按天时间轴回放（ZCS HTTP-FLV）
+- **C 目录与归属**：行政区划 / 业务分组（自关联树）+ 目录挂载 `zws_catalog`（多态，target_type=device）+ 设备-区域挂载（增删随设备级联清理）+ 一键建树（内嵌 civilcode）/ 区划编码映射；`/region`、`/group` 页
 
 **路线图**（详见 `docs/设备接入实施计划.md`）：
 
@@ -61,7 +62,7 @@
 | F 业务叠加 | route / route_point 等 | /map、路线管理 |
 | G 用户与配置 | user / role / api_key / access_token / gb_sip_config / object_store_config / mqtt_config / audit_log / dict | /user、/role、/dict、/infra、/gbConfig |
 
-本期已落地：**G 的 `zws_user`（登录）** + **A 物模型与接入 + B 能力体系 + G 国标 SIP 配置**（第 1 批地基）、**设备/通道管理与国标配置页**（第 2 批）、**GB28181 接入**（第 3 批）。接入协议只做 gb28181 / onvif；能力（协议层）只做 预览/云台/预置位/事件订阅（云台与预置位仅客户端播放器用，web 只播放；不做录像查询/回放）。每完成一批、验收并提交后，再进入下一批。
+本期已落地：**G 的 `zws_user`（登录）** + **A 物模型与接入 + B 能力体系 + G 国标 SIP 配置**（第 1 批地基）、**设备/通道管理与国标配置页**（第 2 批）、**GB28181 接入**（第 3 批）、**E 预览/录制/回放**、**C 目录与归属（行政区划 / 业务分组 / 目录挂载 / 区划编码映射）**。接入协议只做 gb28181 / onvif；能力（协议层）只做 预览/云台/预置位/事件订阅（云台与预置位仅客户端播放器用，web 只播放；不做录像查询/回放）。每完成一批、验收并提交后，再进入下一批。
 
 **第三方协议库**：`3rdpart/gb28181-go`（独立 module，go.mod 用 `replace` 指向本地）、`3rdpart/onvif-go`（本模块内普通包）。业务代码通过 `internal/application/channeldrv` 的 `Driver` 接口调用，不直接依赖其内部实现细节。
 
