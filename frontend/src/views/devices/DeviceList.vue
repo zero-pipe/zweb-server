@@ -1,7 +1,7 @@
 <template>
   <div class="app-container">
     <div class="app-card">
-      <el-form :inline="true" size="small" class="toolbar">
+      <el-form :inline="true" size="small" class="toolbar" @submit.native.prevent>
         <el-form-item>
           <el-input
             v-model="query"

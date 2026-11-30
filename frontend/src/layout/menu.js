@@ -53,6 +53,7 @@ export const primaryMenus = [
     icon: 'el-icon-folder-opened',
     children: [
       { title: '基础设施', path: '/infra', icon: 'el-icon-s-cooperation' },
+      { title: '存储节点', path: '/storageNode', icon: 'el-icon-coin' },
       { title: '录制计划', path: '/recordPlan', icon: 'el-icon-alarm-clock' },
       { title: '云端录像', path: '/cloudRecord', icon: 'el-icon-cloudy' }
     ]

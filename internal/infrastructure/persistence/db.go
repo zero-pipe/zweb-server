@@ -14,5 +14,33 @@ import (
 func Open(cfg config.MySQLConfig) (*gorm.DB, error) {
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&parseTime=True&loc=Local",
 		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Database, cfg.Charset)
-	return gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		return nil, err
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		if cfg.MaxIdleConns > 0 {
+			sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
+		}
+		if cfg.MaxOpenConns > 0 {
+			sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
+		}
+	}
+	return db, nil
+}
+
+// Pinger 数据库连通性探测（基础设施页状态用）。
+type Pinger struct {
+	db *gorm.DB
+}
+
+func NewPinger(db *gorm.DB) *Pinger { return &Pinger{db: db} }
+
+// Ping 复用连接池做一次 Ping。
+func (p *Pinger) Ping() error {
+	sqlDB, err := p.db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Ping()
 }

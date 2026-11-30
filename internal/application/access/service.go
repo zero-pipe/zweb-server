@@ -280,6 +280,10 @@ func (s *Service) Sync(ctx context.Context, deviceID int64) error {
 	if s.sip == nil {
 		return ErrSIPDisabled
 	}
+	// IPC/门口机（设备号第 11-13 位 131/132）通常不回目录，按设备号兜底建默认通道。
+	if d, err := s.devices.GetDevice(deviceID); err == nil && d != nil {
+		s.ensureIPCChannel(d)
+	}
 	return s.sip.SendCatalogQuery(b.ExternalID)
 }
 
@@ -415,7 +419,65 @@ func (s *Service) autoSyncCatalog(d *device.Device) {
 	if err != nil || b == nil || b.Protocol != device.ProtocolGB28181 {
 		return
 	}
+	// IPC/门口机通常不回目录，注册后先按设备号兜底建默认通道，保证首屏即有通道。
+	s.ensureIPCChannel(d)
 	_ = s.sip.SendCatalogQuery(b.ExternalID)
+}
+
+// isIPCDeviceGB 判断国标设备号是否 IPC/门口机类型（第 11-13 位为 131/132）。
+func isIPCDeviceGB(gbCode string) bool {
+	if len(gbCode) < 13 {
+		return false
+	}
+	switch gbCode[10:13] {
+	case "131", "132":
+		return true
+	}
+	return false
+}
+
+// defaultIPCChannelGBID 将 132 IPC 设备号映射为默认通道号（类型位 132→131，末四位 0001）。
+// 132 设备常见以同号段 131 类型作通道号，INVITE 设备号会导致设备侧通道表 miss。
+func defaultIPCChannelGBID(gbCode string) string {
+	if len(gbCode) < 20 || gbCode[10:13] != "132" {
+		return gbCode
+	}
+	b := []byte(gbCode)
+	b[10], b[11], b[12] = '1', '3', '1'
+	copy(b[len(b)-4:], []byte("0001"))
+	return string(b)
+}
+
+// ensureIPCChannel 设备为 IPC/门口机且当前无通道时，按设备号推导一个默认通道落库。
+// 设备真正回目录后，全量同步会以真实通道覆盖默认通道（见 OnCatalog 的 DeleteChannelsNotIn）。
+func (s *Service) ensureIPCChannel(d *device.Device) {
+	if s.channels == nil || d == nil || !isIPCDeviceGB(d.GBCode) {
+		return
+	}
+	if n, err := s.channels.CountByDevice(d.ID); err != nil || n > 0 {
+		return
+	}
+	now := s.now()
+	chGB := defaultIPCChannelGBID(d.GBCode)
+	internal := "C" + strings.ToUpper(strconv.FormatInt(now.UnixNano(), 36))
+	name := firstNonEmpty(strings.TrimSpace(d.Name), "device") + "_channel_1"
+	ch := &channel.Channel{
+		DeviceID:     d.ID,
+		InternalCode: internal,
+		GBCode:       chGB,
+		ExternalKey:  chGB,
+		Kind:         channel.KindVideoSensor,
+		Name:         name,
+		Online:       true,
+		Status:       channel.StatusOn,
+		CreateTime:   now.Format(timeLayout),
+		UpdateTime:   now.Format(timeLayout),
+	}
+	saved, err := s.channels.UpsertChannel(ch)
+	if err != nil {
+		return
+	}
+	_ = s.channels.UpsertExt(saved.ID, &channel.Ext{Enabled: true, PTZType: 3})
 }
 
 // autoQueryDeviceInfo 厂商或型号缺失时，向设备查询一次设备信息。

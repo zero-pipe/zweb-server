@@ -9,6 +9,10 @@ import Events from '@/views/events/index.vue'
 import Alarm from '@/views/alarm/index.vue'
 import Dict from '@/views/dict/index.vue'
 import GBConfig from '@/views/gbConfig/index.vue'
+import MediaServer from '@/views/mediaServer/index.vue'
+import StorageNode from '@/views/storageNode/index.vue'
+import MediaSession from '@/views/mediaSession/index.vue'
+import Infra from '@/views/infra/index.vue'
 import { primaryMenus } from '@/layout/menu'
 
 Vue.use(VueRouter)
@@ -19,7 +23,11 @@ const implemented = {
   '/events': Events,
   '/alarm': Alarm,
   '/dict': Dict,
-  '/gbConfig': GBConfig
+  '/gbConfig': GBConfig,
+  '/mediaServer': MediaServer,
+  '/mediaSession': MediaSession,
+  '/storageNode': StorageNode,
+  '/infra': Infra
 }
 
 // 由菜单规范自动生成业务子路由（二级菜单项 = 一个页面）。

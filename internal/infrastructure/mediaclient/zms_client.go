@@ -1,0 +1,91 @@
+// Package mediaclient 媒体节点（ZMS）WebAPI 客户端。实现 application/preview.MediaClient。
+package mediaclient
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+// ZMSClient 调用 ZMS 的 `/index/api/*` 控制平面。
+type ZMSClient struct {
+	http *http.Client
+}
+
+func NewZMSClient() *ZMSClient {
+	return &ZMSClient{http: &http.Client{Timeout: 8 * time.Second}}
+}
+
+type zmsResp struct {
+	Code int             `json:"code"`
+	Msg  string          `json:"msg"`
+	Data json.RawMessage `json:"data"`
+}
+
+func (c *ZMSClient) call(ctx context.Context, ip string, httpPort int, secret, path string, q url.Values) (*zmsResp, error) {
+	if secret != "" {
+		q.Set("secret", secret)
+	}
+	u := fmt.Sprintf("http://%s:%d/index/api/%s?%s", ip, httpPort, path, q.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	var r zmsResp
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil, fmt.Errorf("ZMS 响应解析失败: %s", string(body))
+	}
+	if r.Code != 0 {
+		return &r, fmt.Errorf("ZMS 错误[%d]: %s", r.Code, r.Msg)
+	}
+	return &r, nil
+}
+
+func (c *ZMSClient) OpenRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string, tcpMode int) (int, error) {
+	q := url.Values{}
+	q.Set("app", app)
+	q.Set("stream", stream)
+	q.Set("port", "0")
+	q.Set("tcp_mode", strconv.Itoa(tcpMode))
+	r, err := c.call(ctx, ip, httpPort, secret, "rtp/open", q)
+	if err != nil {
+		return 0, err
+	}
+	var data struct {
+		Port int `json:"port"`
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil || data.Port == 0 {
+		return 0, fmt.Errorf("ZMS 未返回收流端口")
+	}
+	return data.Port, nil
+}
+
+func (c *ZMSClient) CloseRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string) error {
+	q := url.Values{}
+	q.Set("app", app)
+	q.Set("stream", stream)
+	_, err := c.call(ctx, ip, httpPort, secret, "rtp/close", q)
+	return err
+}
+
+func (c *ZMSClient) CloseStream(ctx context.Context, ip string, httpPort int, secret, app, stream string) error {
+	q := url.Values{}
+	q.Set("app", app)
+	q.Set("stream", stream)
+	_, err := c.call(ctx, ip, httpPort, secret, "media/close", q)
+	return err
+}

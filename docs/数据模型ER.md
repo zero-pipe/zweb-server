@@ -17,12 +17,12 @@
 
 | 切片 | 状态 | 涉及表 |
 |---|---|---|
-| G 用户与配置 | **登录已实现**；国标 SIP 配置、数据字典已建表 | `zws_user`、`zws_gb_sip_config`、`zws_dict_type`、`zws_dict_item` |
+| G 用户与配置 | **登录已实现**；国标 SIP 配置、数据字典、对象存储/MQTT 配置已建表 | `zws_user`、`zws_gb_sip_config`、`zws_dict_type`、`zws_dict_item`、`zws_object_store_config`、`zws_mqtt_config` |
 | A 物模型与接入 | **本期实现（第 1 批）** | `zws_device`、`zws_access_binding`、`zws_channel`、`zws_device_ext`、`zws_channel_ext`、`zws_stream_profile` |
 | B 能力体系 | **本期实现（第 1 批）** | `zws_protocol_operation`、`zws_capability` |
 | C 目录与归属 | 待实现 | （后续登记） |
 | D 事件与报警 | **表已建（批次 3 起写入）** | `zws_event_type`、`zws_event`、`zws_alarm`、`zws_event_source`、`zws_event_subscription` |
-| E 媒体与存储 | 预览需媒体节点（批次 5） | `zws_media_server`（后续建表） |
+| E 媒体与存储 | 节点表本期实现（批次 5 预览前） | `zws_media_server`、`zws_storage_node`（其余媒体/存储表后续批次） |
 | F 业务叠加 | 待实现 | （后续登记） |
 
 ## 2. 表定义
@@ -152,6 +152,57 @@
 3. 关闭订阅：`UnsubscribeEvents`，`status` 置 ended，`enabled=0`。
 4. 事件到达：驱动 → `EventSink.HandleEvent` → 按 event_type 写入 `zws_event`；`alarm_eligible` 的同步投影 `zws_alarm`。
 
+
+### 2.7 E 切片：媒体节点与存储节点（自注册）
+
+> 节点由各自服务通过 **hook（启动注册 + 心跳）** 自动 upsert 入库，页面只做**改名 + 查看状态**，不做启停/增删/远程控制。
+> 在线判定：hook 心跳刷新 `online=1` 与 `last_hb`；后台巡检 `last_hb` 超过窗口（心跳 30s×3 ≈ 90s）未刷新置 `online=0`。
+> `secret` 为敏感字段，GORM/出参均 `json:"-"`，永不下发前端。
+
+**`zws_media_server` 媒体节点（ZMS）** — 来自 `on_server_started / on_server_keepalive`
+
+- `id` PK AI；`media_server_id VARCHAR(64)` UK（ZMS 自报 `mediaServerId`）
+- `name VARCHAR(128)` 展示名（默认「ZMS-<ip>」，用户可改，重注册保留）
+- `ip / hook_ip VARCHAR(64)`；`secret VARCHAR(128)` 敏感
+- 端口：`http_port / http_ssl_port / rtsp_port / rtsp_ssl_port / rtmp_port / rtmp_ssl_port / srt_port / webrtc_port_min / webrtc_port_max INT`
+- 能力：`enable_rtsp / enable_rtmp / enable_hls / enable_srt / enable_webrtc TINYINT(1)`
+- `version VARCHAR(32)`；`online TINYINT(1)`；`last_hb BIGINT`(ms，与 `access_binding.last_seen` 一致)
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_storage_node` 存储节点（ZCS）** — 来自 `on_storage_started / on_storage_keepalive`
+
+- `id` PK AI；`node_id VARCHAR(64)` UK（ZCS 自报 `mediaServerId`，默认 `zstorage`）
+- `name VARCHAR(128)`（默认「ZCS-<ip>」，可改，重注册保留）；`ip / hook_ip`；`secret VARCHAR(128)` 敏感
+- `http_port / rtsp_port INT`（控制端口 / RTSP 回放端口）
+- 容量：`capacity_gb / used_gb BIGINT`；`slots / free_slots INT`（槽位总数 / 空闲）
+- `playback_app VARCHAR(32)` 默认 `playback`（RTSP 回放 app）
+- `version VARCHAR(32)`；`online TINYINT(1)`；`last_hb BIGINT`(ms)
+- `create_time / update_time VARCHAR(50)`
+
+### 2.8 G 切片：基础设施配置（对象存储 / MQTT）
+
+> 事件管道（事件图片归档、事件消息推送）使用的单行配置；页面 `/infra` 只做配置编辑与连通性检查。
+> 敏感字段（`secret_key`、`password`）不出参；保存时留空表示不修改。
+> 本批只落配置与配置校验；事件管道对接（上传/发布）在事件分发批次使用这两张表。
+> **MySQL / Redis 连接参数属于部署配置（`configs/config.yaml`），不入库**；`/infra` 页面可修改并写回配置文件，保存后需重启服务生效（MySQL/Redis 当前状态由运行时连接 ping 得到）。
+
+**`zws_object_store_config` 对象存储配置**（单行 id=1）
+
+- `id` BIGINT PK（固定 1）
+- `enabled TINYINT(1)`、`provider VARCHAR(32)`（noop / minio / s3）
+- `endpoint VARCHAR(255)`、`region VARCHAR(64)`、`bucket VARCHAR(128)`
+- `access_key VARCHAR(128)`、`secret_key VARCHAR(256)`（敏感）
+- `use_ssl TINYINT(1)`、`path_style TINYINT(1)`（MinIO 建议开）、`public_base VARCHAR(255)`（直链前缀，可空）
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_mqtt_config` 消息队列配置**（单行 id=1）
+
+- `id` BIGINT PK（固定 1）
+- `enabled TINYINT(1)`、`broker VARCHAR(255)`（`tcp://host:1883` / `ssl://host:8883`）
+- `client_id_prefix VARCHAR(64)`、`username VARCHAR(128)`、`password VARCHAR(256)`（敏感）
+- `topic_prefix VARCHAR(128)`、`qos TINYINT`（0/1/2）、`keepalive_sec INT`
+- `tls_enabled TINYINT(1)`、`ca_cert / client_cert / client_key TEXT`（证书文件路径）
+- `create_time / update_time VARCHAR(50)`
 
 ## 3. ER 图
 

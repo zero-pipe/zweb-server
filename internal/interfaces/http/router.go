@@ -18,12 +18,18 @@ func NewRouter(
 	accessHandler *handler.AccessHandler,
 	eventHandler *handler.EventHandler,
 	gbConfigHandler *handler.GBConfigHandler,
+	mediaHandler *handler.MediaHandler,
+	previewHandler *handler.PreviewHandler,
+	infraHandler *handler.InfraHandler,
 	issuer *token.Issuer,
 ) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery(), middleware.CORS())
 
 	r.GET("/health", func(c *gin.Context) { response.OK(c, gin.H{"status": "up"}) })
+
+	// 节点自注册/心跳 hook（ZMS/ZCS 回调，plain HTTP，无鉴权）。
+	r.POST("/index/hook/:event", mediaHandler.Hook)
 
 	v1 := r.Group("/api/v1")
 	{
@@ -52,7 +58,10 @@ func NewRouter(
 			{
 				channels.GET("/:id", channelHandler.Get)
 				channels.PUT("/:id", channelHandler.Update)
+				channels.POST("/:id/live/start", previewHandler.Start)
+				channels.POST("/:id/live/stop", previewHandler.Stop)
 			}
+			api.GET("/media-sessions", previewHandler.ListSessions)
 			dicts := api.Group("/dict")
 			{
 				dicts.GET("/items", dictHandler.Items)
@@ -73,6 +82,30 @@ func NewRouter(
 			{
 				gbConfig.GET("", gbConfigHandler.Get)
 				gbConfig.PUT("", gbConfigHandler.Save)
+			}
+
+			mediaServers := api.Group("/media-servers")
+			{
+				mediaServers.GET("", mediaHandler.ListMediaServers)
+				mediaServers.PUT("/:id", mediaHandler.RenameMediaServer)
+			}
+			storageNodes := api.Group("/storage-nodes")
+			{
+				storageNodes.GET("", mediaHandler.ListStorageNodes)
+				storageNodes.PUT("/:id", mediaHandler.RenameStorageNode)
+			}
+
+			infra := api.Group("/infra")
+			{
+				infra.GET("/database", infraHandler.DatabaseOverview)
+				infra.PUT("/mysql", infraHandler.SaveMySQL)
+				infra.PUT("/redis", infraHandler.SaveRedis)
+				infra.GET("/object-store", infraHandler.GetObjectStore)
+				infra.PUT("/object-store", infraHandler.SaveObjectStore)
+				infra.POST("/object-store/check", infraHandler.CheckObjectStore)
+				infra.GET("/mqtt", infraHandler.GetMQTT)
+				infra.PUT("/mqtt", infraHandler.SaveMQTT)
+				infra.POST("/mqtt/check", infraHandler.CheckMQTT)
 			}
 		}
 	}

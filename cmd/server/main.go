@@ -16,9 +16,16 @@ import (
 	dictapp "zweb-server/internal/application/dict"
 	eventapp "zweb-server/internal/application/event"
 	gbconfigapp "zweb-server/internal/application/gbconfig"
+	infraapp "zweb-server/internal/application/infra"
+	mediaapp "zweb-server/internal/application/media"
+	previewapp "zweb-server/internal/application/preview"
 	"zweb-server/internal/config"
 	"zweb-server/internal/gbsip"
+	"zweb-server/internal/infrastructure/configfile"
+	"zweb-server/internal/infrastructure/mediaclient"
+	"zweb-server/internal/infrastructure/netprobe"
 	"zweb-server/internal/infrastructure/persistence"
+	"zweb-server/internal/infrastructure/redisprobe"
 	"zweb-server/internal/infrastructure/token"
 	httpiface "zweb-server/internal/interfaces/http"
 	"zweb-server/internal/interfaces/http/handler"
@@ -50,6 +57,8 @@ func main() {
 	dictRepo := persistence.NewDictRepository(db)
 	eventRepo := persistence.NewEventRepository(db)
 	gbCfgRepo := persistence.NewGBConfigRepository(db)
+	mediaRepo := persistence.NewMediaRepository(db)
+	infraRepo := persistence.NewInfraRepository(db)
 
 	// GB28181 SIP 服务器（读 zws_gb_sip_config；配置不全则跳过）。
 	var sender accessapp.Sender
@@ -111,6 +120,28 @@ func main() {
 	}()
 
 	eventSvc := eventapp.NewService(eventRepo)
+	mediaSvc := mediaapp.NewService(mediaRepo)
+
+	// 预览：GB28181 取流编排（开 RTP → SIP INVITE → 播放地址）。
+	mediaClient := mediaclient.NewZMSClient()
+	var previewInviter previewapp.Inviter
+	if sipMgr != nil {
+		previewInviter = sipMgr
+	}
+	previewSvc := previewapp.NewService(channelRepo, deviceRepo, mediaRepo, previewInviter, mediaClient)
+
+	// 媒体/存储节点心跳超时离线巡检。
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if n, err := mediaSvc.SweepOffline(mediaapp.NodeOfflineWindow); err != nil {
+				log.Printf("节点离线巡检失败: %v", err)
+			} else if n > 0 {
+				log.Printf("节点离线巡检：%d 个节点心跳超时置离线", n)
+			}
+		}
+	}()
 
 	deviceHandler := handler.NewDeviceHandler(deviceapp.NewService(deviceRepo))
 	channelHandler := handler.NewChannelHandler(channelapp.NewService(channelRepo))
@@ -118,8 +149,17 @@ func main() {
 	accessHandler := handler.NewAccessHandler(accessSvc)
 	eventHandler := handler.NewEventHandler(eventSvc)
 	gbConfigHandler := handler.NewGBConfigHandler(gbconfigapp.NewService(gbCfgRepo))
+	mediaHandler := handler.NewMediaHandler(mediaSvc)
+	previewHandler := handler.NewPreviewHandler(previewSvc)
+	infraSvc := infraapp.NewService(
+		infraRepo, netprobe.New(), cfg,
+		configfile.New(*cfgPath),
+		persistence.NewPinger(db),
+		redisprobe.New(cfg.Redis),
+	)
+	infraHandler := handler.NewInfraHandler(infraSvc)
 
-	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, issuer)
+	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, infraHandler, issuer)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("zws-web-base 启动于 %s", addr)

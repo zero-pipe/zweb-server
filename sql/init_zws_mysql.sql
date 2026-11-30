@@ -365,6 +365,51 @@ CREATE TABLE `zws_gb_sip_config`
   DEFAULT CHARSET = utf8mb4 COMMENT ='国标SIP配置';
 
 -- ===========================================================================
+-- G. 基础设施配置 —— 对象存储 / MQTT（单行，id 固定 1）
+--    页面 /infra 只做配置编辑与连通性检查；敏感字段不出参。
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_object_store_config`;
+CREATE TABLE `zws_object_store_config`
+(
+    `id`          BIGINT       NOT NULL PRIMARY KEY COMMENT '固定为1',
+    `enabled`     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否启用',
+    `provider`    VARCHAR(32)  NOT NULL DEFAULT 'noop' COMMENT '驱动 noop|minio|s3',
+    `endpoint`    VARCHAR(255) NOT NULL DEFAULT '' COMMENT '访问地址 host:port 或带 scheme',
+    `region`      VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '区域（MinIO 可空）',
+    `bucket`      VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'Bucket',
+    `access_key`  VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'AccessKey',
+    `secret_key`  VARCHAR(256) NOT NULL DEFAULT '' COMMENT 'SecretKey（敏感，不出参）',
+    `use_ssl`     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'HTTPS',
+    `path_style`  TINYINT(1)   NOT NULL DEFAULT 1 COMMENT 'PathStyle（MinIO 建议开）',
+    `public_base` VARCHAR(255) NOT NULL DEFAULT '' COMMENT '公网直链前缀（可空）',
+    `create_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间'
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='对象存储配置';
+
+DROP TABLE IF EXISTS `zws_mqtt_config`;
+CREATE TABLE `zws_mqtt_config`
+(
+    `id`               BIGINT       NOT NULL PRIMARY KEY COMMENT '固定为1',
+    `enabled`          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否启用',
+    `broker`           VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'tcp://host:1883 / ssl://host:8883',
+    `client_id_prefix` VARCHAR(64)  NOT NULL DEFAULT 'zws' COMMENT 'ClientID 前缀',
+    `username`         VARCHAR(128) NOT NULL DEFAULT '' COMMENT '用户名',
+    `password`         VARCHAR(256) NOT NULL DEFAULT '' COMMENT '密码（敏感，不出参）',
+    `topic_prefix`     VARCHAR(128) NOT NULL DEFAULT 'zws/events' COMMENT 'Topic 前缀',
+    `qos`              TINYINT      NOT NULL DEFAULT 1 COMMENT 'QoS 0|1|2',
+    `keepalive_sec`    INT          NOT NULL DEFAULT 30 COMMENT 'KeepAlive 秒',
+    `tls_enabled`      TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'TLS',
+    `ca_cert`          TEXT COMMENT 'CA 证书文件路径',
+    `client_cert`      TEXT COMMENT '客户端证书文件路径',
+    `client_key`       TEXT COMMENT '客户端私钥文件路径',
+    `create_time`      VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`      VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间'
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='MQTT 配置';
+
+-- ===========================================================================
 -- G. 数据字典 —— 设备类型/通道类型/坐标系/厂商等可维护枚举
 --    builtin=1 的类型/项可停用不可删；用户可自行扩展。
 -- ===========================================================================
@@ -433,3 +478,66 @@ INSERT INTO `zws_dict_item` (`type_code`, `value`, `label`, `sort`, `enabled`, `
 ('manufacturer', 'uniview',        '宇视',    3, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('manufacturer', 'huawei',         '华为',    4, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('manufacturer', 'other',          '其他',    99, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+
+-- ===========================================================================
+-- E. 媒体与存储 —— 节点（ZMS/ZCS 通过 hook 自注册 upsert；页面只改名+看状态）
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_media_server`;
+CREATE TABLE `zws_media_server`
+(
+    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `media_server_id` VARCHAR(64)  NOT NULL COMMENT 'ZMS 节点标识（自注册上报 mediaServerId）',
+    `name`            VARCHAR(128) NOT NULL DEFAULT '' COMMENT '节点名称（可改名）',
+    `ip`              VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '对外 IP',
+    `hook_ip`         VARCHAR(64)  NOT NULL DEFAULT '' COMMENT 'hook 来源 IP',
+    `secret`          VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'API 密钥（敏感，不出参）',
+    `http_port`       INT          NOT NULL DEFAULT 0 COMMENT 'HTTP/WebAPI 端口',
+    `http_ssl_port`   INT          NOT NULL DEFAULT 0 COMMENT 'HTTPS 端口',
+    `rtsp_port`       INT          NOT NULL DEFAULT 0 COMMENT 'RTSP 端口',
+    `rtsp_ssl_port`   INT          NOT NULL DEFAULT 0 COMMENT 'RTSPS 端口',
+    `rtmp_port`       INT          NOT NULL DEFAULT 0 COMMENT 'RTMP 端口',
+    `rtmp_ssl_port`   INT          NOT NULL DEFAULT 0 COMMENT 'RTMPS 端口',
+    `srt_port`        INT          NOT NULL DEFAULT 0 COMMENT 'SRT 端口',
+    `webrtc_port_min` INT          NOT NULL DEFAULT 0 COMMENT 'WebRTC ICE 端口下界',
+    `webrtc_port_max` INT          NOT NULL DEFAULT 0 COMMENT 'WebRTC ICE 端口上界',
+    `enable_rtsp`     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'RTSP 能力',
+    `enable_rtmp`     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'RTMP 能力',
+    `enable_hls`      TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'HLS 能力',
+    `enable_srt`      TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'SRT 能力',
+    `enable_webrtc`   TINYINT(1)   NOT NULL DEFAULT 0 COMMENT 'WebRTC 能力',
+    `version`         VARCHAR(32)  NOT NULL DEFAULT '' COMMENT '服务版本',
+    `online`          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '心跳在线',
+    `last_hb`         BIGINT       NOT NULL DEFAULT 0 COMMENT '最近心跳(ms)',
+    `create_time`     VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`     VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_media_server_id` (`media_server_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='媒体节点（ZMS 自注册）';
+
+DROP TABLE IF EXISTS `zws_storage_node`;
+CREATE TABLE `zws_storage_node`
+(
+    `id`           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `node_id`      VARCHAR(64)  NOT NULL COMMENT 'ZCS 节点标识（自注册上报 mediaServerId）',
+    `name`         VARCHAR(128) NOT NULL DEFAULT '' COMMENT '节点名称（可改名）',
+    `ip`           VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '对外 IP',
+    `hook_ip`      VARCHAR(64)  NOT NULL DEFAULT '' COMMENT 'hook 来源 IP',
+    `secret`       VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'API 密钥（敏感，不出参）',
+    `http_port`    INT          NOT NULL DEFAULT 0 COMMENT '控制/WebAPI 端口',
+    `rtsp_port`    INT          NOT NULL DEFAULT 0 COMMENT 'RTSP 回放端口',
+    `capacity_gb`  BIGINT       NOT NULL DEFAULT 0 COMMENT '总容量(GB)',
+    `used_gb`      BIGINT       NOT NULL DEFAULT 0 COMMENT '已用(GB)',
+    `slots`        INT          NOT NULL DEFAULT 0 COMMENT '槽位总数',
+    `free_slots`   INT          NOT NULL DEFAULT 0 COMMENT '空闲槽位',
+    `playback_app` VARCHAR(32)  NOT NULL DEFAULT 'playback' COMMENT 'RTSP 回放 app',
+    `version`      VARCHAR(32)  NOT NULL DEFAULT '' COMMENT '服务版本',
+    `online`       TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '心跳在线',
+    `last_hb`      BIGINT       NOT NULL DEFAULT 0 COMMENT '最近心跳(ms)',
+    `create_time`  VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`  VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_storage_node_id` (`node_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='存储节点（ZCS 自注册）';

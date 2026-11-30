@@ -9,3 +9,13 @@ export function getChannel(id) {
 export function updateChannel(id, data) {
   return request.put(`/channels/${id}`, data)
 }
+
+// 开始预览（返回 { stream, urls:{flv,hls,rtsp,whep,ws} }）
+export function startLive(id) {
+  return request.post(`/channels/${id}/live/start`)
+}
+
+// 停止预览
+export function stopLive(id) {
+  return request.post(`/channels/${id}/live/stop`)
+}

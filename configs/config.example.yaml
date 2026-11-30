@@ -9,6 +9,16 @@ mysql:
   password: "CHANGE_ME"
   database: zws_base
   charset: utf8mb4
+  max_idle_conns: 10
+  max_open_conns: 100
+
+# Redis 为可选部署依赖：host 为空视为未配置（/infra 页状态显示「未配置」）。
+redis:
+  host: ""
+  port: 6379
+  password: ""
+  database: 0
+  pool_size: 10
 
 jwt:
   secret: "change-me-in-production"

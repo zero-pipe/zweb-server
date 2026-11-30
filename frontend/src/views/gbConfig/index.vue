@@ -39,9 +39,8 @@
         <el-form-item label="订阅告警">
           <el-switch v-model="form.alarm" />
         </el-form-item>
-        <el-form-item label="要求预注册">
+        <el-form-item label="预注册">
           <el-switch v-model="form.requirePreRegister" />
-          <span class="hint">开启后，未在平台添加的设备注册将被拒绝。</span>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="save">保存</el-button>
@@ -111,5 +110,4 @@ export default {
 <style lang="scss" scoped>
 @import '@/styles/variables.scss';
 .tip { margin-bottom: $space4; }
-.hint { margin-left: $space3; color: #909399; font-size: 12px; }
 </style>

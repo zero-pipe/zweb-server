@@ -1,0 +1,405 @@
+<template>
+  <div
+    ref="container"
+    class="jessibuca-container"
+    style="width:100%;height:100%;background-color:#000;margin:0 auto;position:relative;"
+    @dblclick="fullscreenSwich"
+    @mouseenter="showBar = true"
+    @mouseleave="showBar = false"
+  >
+    <div
+      class="buttons-box"
+      v-if="showButton === undefined || showButton"
+      :style="{ opacity: showBar ? 1 : 0, pointerEvents: showBar ? 'auto' : 'none' }"
+    >
+      <i v-if="!playing" class="el-icon-video-play jbtn" @click.stop="playBtnClick" />
+      <i v-else class="el-icon-video-pause jbtn" @click.stop="pause" />
+      <i class="el-icon-switch-button jbtn" @click.stop="stop" />
+      <span class="jdivider" />
+      <span class="jbtn-text">{{ kBps }} kb/s</span>
+      <i class="el-icon-refresh-right jbtn" @click.stop="playBtnClick" />
+      <i class="el-icon-full-screen jbtn" @click.stop="fullscreenSwich" />
+    </div>
+  </div>
+</template>
+
+<script>
+// 端口自旧平台 views/common/jessibuca.vue（Jessibuca 单引擎）。
+// 保留其成熟的自愈看门狗、MSE 缓冲与 GB 起流慢重连逻辑；仅去掉 PTZ 拖拽（web 纯播放）。
+const jessibucaPlayer = {}
+
+export default {
+  name: 'Jessibuca',
+  props: {
+    videoUrl: { type: String, default: '' },
+    showButton: { type: Boolean, default: true },
+    height: { type: [String, Number], default: '' }
+  },
+  data() {
+    return {
+      playing: false,
+      isNotMute: true,
+      fullscreen: false,
+      loaded: false,
+      speed: 0,
+      performance: '',
+      kBps: 0,
+      videoInfo: null,
+      playerTime: 0,
+      localVideoUrl: this.videoUrl,
+      showBar: true,
+      err: '',
+      autoReplayCount: 0
+    }
+  },
+  watch: {
+    videoUrl(val) {
+      if (val && val !== this.localVideoUrl) {
+        this.play(val)
+      }
+    }
+  },
+  beforeDestroy() {
+    this._isDestroyed = true
+    clearTimeout(this._sizeWaitTimer)
+    this._sizeWaitTimer = null
+    this._pendingPlayUrl = null
+    this.clearFirstFrameWatchdog()
+    this.stopStallWatchdog()
+    this.stopBufferTrim()
+    if (jessibucaPlayer[this._uid]) {
+      jessibucaPlayer[this._uid].videoPTS = 0
+      jessibucaPlayer[this._uid].destroy()
+    }
+    jessibucaPlayer[this._uid] = null
+    this.playing = false
+  },
+  methods: {
+    isLiveFlvUrl(url) {
+      return !!url && /\.flv(\?|$|#)/i.test(url)
+    },
+    isWsFlvUrl(url) {
+      return !!url && /^wss?:\/\//i.test(url) && this.isLiveFlvUrl(url)
+    },
+    create(url) {
+      if (!this.$refs.container) {
+        console.warn('Jessibuca -> container not ready')
+        return
+      }
+      if (jessibucaPlayer[this._uid]) {
+        jessibucaPlayer[this._uid].destroy()
+        jessibucaPlayer[this._uid] = null
+      }
+      if (this.$refs.container.getAttribute('data-jessibuca')) {
+        this.$refs.container.removeAttribute('data-jessibuca')
+      }
+      const isFlv = this.isLiveFlvUrl(url)
+      const isWsFlv = this.isWsFlvUrl(url)
+      // 网页端统一屏蔽音频：不解码音轨、始终静音。音频只在 Qt 客户端播放。
+      const options = {
+        container: this.$refs.container,
+        videoBuffer: isFlv ? 0.2 : 0,
+        isResize: true,
+        useMSE: isFlv && !isWsFlv,
+        useWCS: false,
+        text: '',
+        controlAutoHide: false,
+        debug: url.indexOf('jessibucaDebug=1') >= 0,
+        hotKey: true,
+        decoder: '/static/js/jessibuca/decoder.js',
+        timeout: 15,
+        recordType: 'mp4',
+        isFlv: isFlv,
+        vod: !isFlv,
+        forceNoOffscreen: true,
+        hasAudio: false,
+        isNotMute: false,
+        heartTimeout: 10,
+        heartTimeoutReplay: true,
+        heartTimeoutReplayTimes: 3,
+        hiddenAutoPause: false,
+        isFullResize: false,
+        keepScreenOn: true,
+        loadingText: '请稍等, 视频加载中......',
+        loadingTimeout: 15,
+        loadingTimeoutReplay: true,
+        loadingTimeoutReplayTimes: 2,
+        openWebglAlignment: false,
+        operateBtns: { fullscreen: false, screenshot: false, play: false, audio: false, recorder: false },
+        showBandwidth: false,
+        supportDblclickFullscreen: false,
+        useWebFullSreen: true,
+        wasmDecodeErrorReplay: true,
+        wcsUseVideoRendcer: true
+      }
+      const player = new window.Jessibuca(options)
+      jessibucaPlayer[this._uid] = player
+      player.on('pause', () => {
+        this.playing = false
+        this.$emit('playStatusChange', false)
+      })
+      player.on('play', () => {
+        this.clearFirstFrameWatchdog()
+        this._healCount = 0
+        this._lastFrameAt = Date.now()
+        this.playing = true
+        this.loaded = true
+        this.$emit('playStatusChange', true)
+      })
+      player.on('fullscreen', (msg) => { this.fullscreen = msg })
+      player.on('performance', (p) => {
+        this.performance = p === 2 ? '非常流畅' : (p === 1 ? '流畅' : '卡顿')
+      })
+      player.on('kBps', (k) => { this.kBps = Math.round(k); this.$emit('kbps', this.kBps) })
+      player.on('error', (msg) => { console.warn('Jessibuca error:', msg); this.err = String(msg || '') })
+      player.on('timeUpdate', (videoPTS) => {
+        this._lastFrameAt = Date.now()
+        if (player.videoPTS) {
+          this.playerTime += (videoPTS - player.videoPTS)
+          this.$emit('playTimeChange', this.playerTime)
+        }
+        player.videoPTS = videoPTS
+      })
+      player.on('delayTimeout', () => {
+        this.autoReplayCount += 1
+        console.warn('[Jessibuca] delay timeout, auto replay #' + this.autoReplayCount)
+      })
+      player.on('loadingTimeout', () => {
+        this.autoReplayCount += 1
+        console.warn('[Jessibuca] loading timeout, auto replay #' + this.autoReplayCount)
+      })
+      this.startStallWatchdog()
+    },
+    startBufferTrim(player) {
+      this.stopBufferTrim()
+      const video = player && player.player && player.player.video && player.player.video.$videoElement
+      if (!video || !video.buffered || typeof video.buffered.start !== 'function') return
+      this._bufferTrimTimer = setInterval(() => {
+        try {
+          const buf = video.buffered
+          if (!buf.length || video.currentTime < 6) return
+          const keepFrom = video.currentTime - 5
+          if (keepFrom > buf.start(0) + 0.5) {
+            buf.length && player.player.mseDecoder && player.player.mseDecoder.removeBuffer &&
+              player.player.mseDecoder.removeBuffer(buf.start(0), keepFrom)
+          }
+        } catch (e) { /* ignore */ }
+      }, 3000)
+    },
+    stopBufferTrim() {
+      if (this._bufferTrimTimer) {
+        clearInterval(this._bufferTrimTimer)
+        this._bufferTrimTimer = null
+      }
+    },
+    startFirstFrameWatchdog() {
+      this.clearFirstFrameWatchdog()
+      this._firstFrameTimer = setTimeout(() => {
+        this._firstFrameTimer = null
+        if (this.playing) return
+        this.healReconnect('first-frame-timeout')
+      }, 8000)
+    },
+    clearFirstFrameWatchdog() {
+      if (this._firstFrameTimer) {
+        clearTimeout(this._firstFrameTimer)
+        this._firstFrameTimer = null
+      }
+    },
+    startStallWatchdog() {
+      this.stopStallWatchdog()
+      this._stallTimer = setInterval(() => {
+        if (!this.playing) return
+        const last = this._lastFrameAt || 0
+        if (last && Date.now() - last > 15000) {
+          this.healReconnect('stall')
+        }
+      }, 4000)
+    },
+    stopStallWatchdog() {
+      if (this._stallTimer) {
+        clearInterval(this._stallTimer)
+        this._stallTimer = null
+      }
+    },
+    healReconnect(reason) {
+      const url = this._healUrl || this.localVideoUrl
+      if (!url) return
+      this._healCount = (this._healCount || 0) + 1
+      const MAX_HEAL = 6
+      if (this._healCount > MAX_HEAL) {
+        console.warn('[Jessibuca] 自愈重连达上限(' + MAX_HEAL + ')，放弃：' + reason)
+        return
+      }
+      const delay = this._healCount <= 3 ? 400 : 1500
+      console.warn('[Jessibuca] 起播失败(' + reason + ')，自动重连 #' + this._healCount + '，' + delay + 'ms 后重试')
+      this.clearFirstFrameWatchdog()
+      this.playing = false
+      try {
+        if (jessibucaPlayer[this._uid]) jessibucaPlayer[this._uid].destroy()
+      } catch (e) { /* ignore */ }
+      jessibucaPlayer[this._uid] = null
+      const myToken = this._playToken || 0
+      setTimeout(() => {
+        if (this._isDestroyed) return
+        if (myToken !== (this._playToken || 0)) return
+        if ((this._healUrl || this.localVideoUrl) !== url) return
+        this.play(url)
+      }, delay)
+    },
+    playBtnClick() {
+      this.play(this.videoUrl)
+    },
+    play(url) {
+      if (!url) {
+        console.warn('Jessibuca -> invalid url, skip play')
+        return
+      }
+      const container = this.$refs.container
+      if (container && (container.clientWidth < 2 || container.clientHeight < 2)) {
+        this._pendingPlayUrl = url
+        this._sizeWaitTries = (this._sizeWaitTries || 0) + 1
+        if (this._sizeWaitTries > 40) {
+          this._sizeWaitTries = 0
+        } else {
+          clearTimeout(this._sizeWaitTimer)
+          this._sizeWaitTimer = setTimeout(() => this.play(this._pendingPlayUrl || url), 50)
+          return
+        }
+      }
+      this._sizeWaitTries = 0
+      this._pendingPlayUrl = null
+
+      if (this.playing) this.stop()
+      this._healUrl = url
+      if (this._lastPlayUrl !== url) {
+        this._healCount = 0
+        this._lastPlayUrl = url
+      }
+      this.localVideoUrl = url
+      const isFlv = this.isLiveFlvUrl(url)
+      const existing = jessibucaPlayer[this._uid]
+      if (existing && existing._zmsIsFlv !== isFlv) {
+        existing.destroy()
+        jessibucaPlayer[this._uid] = null
+      }
+      if (!jessibucaPlayer[this._uid]) {
+        this.create(url)
+        if (!jessibucaPlayer[this._uid]) return
+        jessibucaPlayer[this._uid]._zmsIsFlv = isFlv
+      }
+      let started = false
+      const start = () => {
+        if (started) return
+        const p = jessibucaPlayer[this._uid]
+        if (!p) return
+        started = true
+        p.play(url)
+        this.startFirstFrameWatchdog()
+        this.$nextTick(() => {
+          try { if (typeof p.resize === 'function') p.resize() } catch (e) { /* ignore */ }
+        })
+      }
+      const player = jessibucaPlayer[this._uid]
+      if (typeof player.hasLoaded === 'function' && player.hasLoaded()) {
+        start()
+      } else {
+        player.on('load', start)
+        setTimeout(() => { if (!started) start() }, 120)
+      }
+    },
+    pause() {
+      this._playToken = (this._playToken || 0) + 1
+      if (jessibucaPlayer[this._uid]) jessibucaPlayer[this._uid].pause()
+      this.clearFirstFrameWatchdog()
+      this.playing = false
+      this.err = ''
+    },
+    stop() {
+      this._playToken = (this._playToken || 0) + 1
+      this.clearFirstFrameWatchdog()
+      if (jessibucaPlayer[this._uid]) {
+        jessibucaPlayer[this._uid].pause()
+        jessibucaPlayer[this._uid].clearView()
+      }
+      this.playing = false
+      this.err = ''
+    },
+    destroy() {
+      this.clearFirstFrameWatchdog()
+      this.stopStallWatchdog()
+      if (jessibucaPlayer[this._uid]) jessibucaPlayer[this._uid].destroy()
+      this.stopBufferTrim()
+      jessibucaPlayer[this._uid] = null
+      this.playing = false
+      this.err = ''
+    },
+    fullscreenSwich() {
+      const p = jessibucaPlayer[this._uid]
+      if (!p) return
+      const isFull = this.isFullscreen()
+      p.setFullscreen(!isFull)
+      this.fullscreen = !isFull
+    },
+    isFullscreen() {
+      return document.fullscreenElement || document.msFullscreenElement ||
+        document.mozFullScreenElement || document.webkitFullscreenElement || false
+    },
+    resize() {
+      if (jessibucaPlayer[this._uid]) jessibucaPlayer[this._uid].resize()
+    }
+  }
+}
+</script>
+
+<style scoped>
+.jessibuca-container { position: relative; }
+
+/* 悬浮玻璃胶囊控制条 */
+.buttons-box {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(20, 24, 31, 0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: opacity 0.25s ease;
+  z-index: 10;
+  user-select: none;
+}
+.jbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: #eef1f5;
+  font-size: 16px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.jbtn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.jbtn-text {
+  color: #cfd6df;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  min-width: 58px;
+  text-align: center;
+}
+.jdivider {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.18);
+  margin: 0 4px;
+}
+</style>

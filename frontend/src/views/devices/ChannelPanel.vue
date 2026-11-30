@@ -6,7 +6,7 @@
         <el-tag size="small" effect="plain">{{ protocolLabel }}</el-tag>
       </div>
 
-      <el-form :inline="true" size="small" class="toolbar">
+      <el-form :inline="true" size="small" class="toolbar" @submit.native.prevent>
         <el-form-item>
           <el-input
             v-model="query"
@@ -19,6 +19,7 @@
           />
         </el-form-item>
         <el-form-item>
+          <el-button type="primary" icon="el-icon-search" :loading="loading" @click="reload">查询</el-button>
           <el-button icon="el-icon-refresh-right" :loading="loading" @click="loadList">刷新</el-button>
         </el-form-item>
       </el-form>
@@ -56,9 +57,12 @@
         <el-table-column label="操作" width="160" fixed="right">
           <template v-slot:default="{ row }">
             <el-button type="text" size="small" @click="saveRow(row)">保存</el-button>
-            <el-tooltip content="预览在批次5开放（web 播放器只播放）" placement="top">
-              <el-button type="text" size="small" disabled>播放</el-button>
-            </el-tooltip>
+            <el-button
+              v-if="row.kind === 'video_sensor'"
+              type="text"
+              size="small"
+              @click="play(row)"
+            >播放</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -73,6 +77,8 @@
         @current-change="loadList"
         @size-change="onSizeChange"
       />
+
+      <PlayerDialog :visible.sync="playerVisible" :channel="playerChannel" />
     </div>
   </div>
 </template>
@@ -80,6 +86,7 @@
 <script>
 import { listDeviceChannels } from '@/api/device'
 import { updateChannel } from '@/api/channel'
+import PlayerDialog from '@/components/player/PlayerDialog.vue'
 import { getDictItems } from '@/utils/dict'
 
 const KIND_LABELS = {
@@ -102,6 +109,7 @@ const DIRECTION_OPTIONS = [
 
 export default {
   name: 'ChannelPanel',
+  components: { PlayerDialog },
   props: {
     device: { type: Object, default: () => ({}) }
   },
@@ -115,7 +123,9 @@ export default {
       page: 1,
       count: 15,
       query: '',
-      channelTypeOptions: []
+      channelTypeOptions: [],
+      playerVisible: false,
+      playerChannel: {}
     }
   },
   computed: {
@@ -180,6 +190,10 @@ export default {
       })
         .then(() => this.$message.success('已保存'))
         .catch(() => {})
+    },
+    play(row) {
+      this.playerChannel = { id: row.id, name: row.name || '' }
+      this.playerVisible = true
     }
   }
 }
