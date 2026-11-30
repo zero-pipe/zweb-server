@@ -15,6 +15,7 @@ import MediaSession from '@/views/mediaSession/index.vue'
 import RecordPlan from '@/views/recordPlan/index.vue'
 import CloudRecord from '@/views/cloudRecord/index.vue'
 import Infra from '@/views/infra/index.vue'
+import MapView from '@/views/map/index.vue'
 import Region from '@/views/region/index.vue'
 import Group from '@/views/group/index.vue'
 import { primaryMenus } from '@/layout/menu'
@@ -26,6 +27,7 @@ const implemented = {
   '/devices': Devices,
   '/events': Events,
   '/alarm': Alarm,
+  '/map': MapView,
   '/dict': Dict,
   '/gbConfig': GBConfig,
   '/mediaServer': MediaServer,

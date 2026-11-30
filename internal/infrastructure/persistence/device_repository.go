@@ -162,6 +162,41 @@ func (r *DeviceRepository) ListDevices(page, count int, query, protocol, status,
 	return out, total, nil
 }
 
+// ListLocations 返回有经纬度的设备（电子地图打点）。
+func (r *DeviceRepository) ListLocations() ([]*device.Location, error) {
+	type locRow struct {
+		ID           int64   `gorm:"column:id"`
+		Name         string  `gorm:"column:name"`
+		GBCode       string  `gorm:"column:gb_code"`
+		DeviceType   string  `gorm:"column:device_type"`
+		Online       bool    `gorm:"column:online"`
+		Longitude    float64 `gorm:"column:longitude"`
+		Latitude     float64 `gorm:"column:latitude"`
+		Address      string  `gorm:"column:address"`
+		ChannelCount int     `gorm:"column:channel_count"`
+	}
+	var rows []locRow
+	err := r.db.Table("zws_device AS d").
+		Select("d.id AS id, d.name AS name, d.gb_code AS gb_code, d.device_type AS device_type, d.online AS online, " +
+			"e.longitude AS longitude, e.latitude AS latitude, e.address AS address, " +
+			"(SELECT COUNT(*) FROM zws_channel c WHERE c.device_id = d.id) AS channel_count").
+		Joins("JOIN zws_device_ext AS e ON e.device_id = d.id").
+		Where("e.longitude IS NOT NULL AND e.latitude IS NOT NULL").
+		Order("d.id DESC").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*device.Location, 0, len(rows))
+	for _, m := range rows {
+		out = append(out, &device.Location{
+			DeviceID: m.ID, Name: m.Name, GBCode: m.GBCode, DeviceType: m.DeviceType,
+			Online: m.Online, Longitude: m.Longitude, Latitude: m.Latitude,
+			Address: m.Address, ChannelCount: m.ChannelCount,
+		})
+	}
+	return out, nil
+}
+
 func (r *DeviceRepository) SetOnline(id int64, online bool, status string) error {
 	return r.db.Model(&model.Device{}).Where("id = ?", id).Updates(map[string]any{
 		"online": online,

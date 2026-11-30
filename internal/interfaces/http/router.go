@@ -86,6 +86,7 @@ func NewRouter(
 			api.GET("/event-types", eventHandler.EventTypes)
 			api.GET("/alarms", eventHandler.ListAlarms)
 			api.PUT("/alarms/:id/disposal", eventHandler.DisposeAlarm)
+			api.GET("/map/devices", deviceHandler.MapLocations)
 
 			gbConfig := api.Group("/gb-config")
 			{

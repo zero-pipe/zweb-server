@@ -34,6 +34,11 @@ func NewService(repo device.Repository) *Service {
 	return &Service{repo: repo, now: time.Now}
 }
 
+// Locations 电子地图打点：有经纬度的设备列表。
+func (s *Service) Locations(ctx context.Context) ([]*device.Location, error) {
+	return s.repo.ListLocations()
+}
+
 // ListInput 设备列表查询条件。
 type ListInput struct {
 	Page       int

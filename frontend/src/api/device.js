@@ -44,3 +44,8 @@ export function listSubscriptions(id) {
 export function setSubscription(id, kind, enabled) {
   return request.put(`/devices/${id}/subscriptions/${kind}`, { enabled })
 }
+
+// 电子地图打点（有经纬度的设备）
+export function listDeviceLocations() {
+  return request.get('/map/devices')
+}

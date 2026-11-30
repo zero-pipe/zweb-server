@@ -92,6 +92,19 @@ type Patch struct {
 	Tags         *string  `json:"tags"`
 }
 
+// Location 设备地图定位项（电子地图用：设备 + 经纬度 + 概览）。
+type Location struct {
+	DeviceID     int64   `json:"deviceId"`
+	Name         string  `json:"name"`
+	GBCode       string  `json:"gbCode"`
+	DeviceType   string  `json:"deviceType"`
+	Online       bool    `json:"online"`
+	Longitude    float64 `json:"longitude"`
+	Latitude     float64 `json:"latitude"`
+	Address      string  `json:"address"`
+	ChannelCount int     `json:"channelCount"`
+}
+
 // Repository 设备仓储（application 只依赖此接口）。
 type Repository interface {
 	CreateDevice(d *Device) error
@@ -119,4 +132,7 @@ type Repository interface {
 
 	// CountChannels 某设备通道数（列表展示用）。
 	CountChannels(deviceID int64) (int, error)
+
+	// ListLocations 返回有经纬度的设备（电子地图打点用）。
+	ListLocations() ([]*Location, error)
 }

@@ -19,6 +19,16 @@ type DeviceHandler struct {
 
 func NewDeviceHandler(svc *deviceapp.Service) *DeviceHandler { return &DeviceHandler{svc: svc} }
 
+// MapLocations GET /api/v1/map/devices  电子地图打点（有经纬度的设备）。
+func (h *DeviceHandler) MapLocations(c *gin.Context) {
+	list, err := h.svc.Locations(c.Request.Context())
+	if err != nil {
+		response.Fail(c, 7200, "加载地图设备失败")
+		return
+	}
+	response.OK(c, gin.H{"list": list, "total": len(list)})
+}
+
 // List GET /api/v1/devices
 func (h *DeviceHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
