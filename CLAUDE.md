@@ -3,6 +3,27 @@
 > AI / 开发者进入本仓库的第一道闸门。任何改动前先读本文件。
 > 本仓库是 zero-web-server 的**从零重写**，目标：契约先行、边界清晰、每个功能可独立验收。
 
+## ★ 当前进度与下一步（新会话先读这里）
+
+**已完成并已提交（master）**：
+- 登录功能（后端 Go 分层 + 前端 Vue2/Element 双列侧栏框架），默认 admin/admin
+- **设备接入第 1 批地基**：3rdpart 两库迁移、A/B/G 表、分层骨架、channeldrv 接口
+
+**路线图**（详见 `docs/设备接入实施计划.md`）：
+
+| 批次 | 内容 | 状态 |
+|---|---|---|
+| 1 地基 | 表 + 3rdparty + 骨架 | ✅ 已完成 |
+| 2 设备/通道管理 | 设备、通道、绑定 CRUD + 前端 `/devices` 页 | ⏳ **下一步** |
+| 3 GB28181 接入 | SIP 服务器 + REGISTER 鉴权 + 心跳 + 目录同步 | 待做 |
+| 4 ONVIF 接入 | 设备鉴权 + profile 发现 + 心跳 + 事件订阅 | 待做 |
+| 5 预览 | 媒体节点 + mediakit + 播放器（只播放） | 待做 |
+| 6 云台 | PTZ 控制（不含预置位） | 待做 |
+
+**本期范围边界**：协议只做 gb28181/onvif；能力只做 预览/云台/事件订阅；**不做** 录像查询、回放、预置位。预览依赖外部 ZMS 媒体服务器（已具备实例）。
+
+**接手第一件事**：跟我说「继续做第 2 批」即可，我会按 `docs/页面业务矩阵.md` 和本文件契约推进。
+
 ## 0. 这个项目在做什么
 
 设备接入物联中台：设备 → 通道（多） → 码流 + 能力集合，叠加目录、事件、媒体、存储、路线等业务。
@@ -14,7 +35,7 @@
 
 1. `docs/数据模型ER.md`（设计权威，先改）
 2. `sql/init_zws_mysql.sql`（全量 DDL，唯一建库脚本）
-3. `internal/infrastructure/persistence/model/entity.go`（GORM 模型）
+3. `internal/infrastructure/persistence/model/`（GORM 模型：`entity.go`、`access.go` 等）
 
 禁止业务代码 `CREATE/ALTER TABLE`；禁止新增"只存在于 AutoMigrate 却没进 DDL"的表。
 
@@ -67,5 +88,6 @@ go vet ./...                   # 静态检查
 go test ./...                  # 单测
 make verify-local              # 本地构建校验（GOPROXY=https://goproxy.cn）
 mysql < sql/init_zws_mysql.sql # 空库重建（开发期）
-cd frontend && npm run dev     # 前端开发（Vite，端口 18092，代理 /api → 18091）
+cp configs/config.example.yaml configs/config.yaml  # 首次：填真实 MySQL 密码（config.yaml 不入库）
+cd frontend && npm run dev     # 前端开发（Vite，端口见启动输出，默认 18092；代理 /api → 18091）
 ```
