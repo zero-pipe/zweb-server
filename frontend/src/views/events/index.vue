@@ -71,7 +71,7 @@
         :total="total"
         :page-size="count"
         :current-page.sync="page"
-        :page-sizes="[20, 50, 100]"
+        :page-sizes="[10, 15, 20, 50]"
         @current-change="loadList"
         @size-change="onSizeChange"
       />
@@ -86,7 +86,7 @@ export default {
   name: 'Events',
   data() {
     return {
-      loading: false, list: [], total: 0, page: 1, count: 20,
+      loading: false, list: [], total: 0, page: 1, count: 15,
       range: null,
       order: 'desc',
       filter: { eventType: '', severity: '', status: '' },

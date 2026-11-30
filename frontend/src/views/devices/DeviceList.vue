@@ -105,7 +105,7 @@
         :total="total"
         :page-size="count"
         :current-page.sync="page"
-        :page-sizes="[15, 25, 35, 50]"
+        :page-sizes="[10, 15, 20, 50]"
         @current-change="loadList"
         @size-change="onSizeChange"
       />

@@ -65,11 +65,13 @@
 
       <el-pagination
         class="pager"
-        layout="total, prev, pager, next"
+        layout="total, sizes, prev, pager, next"
         :total="total"
         :page-size="count"
         :current-page.sync="page"
+        :page-sizes="[10, 15, 20, 50]"
         @current-change="loadList"
+        @size-change="onSizeChange"
       />
     </div>
   </div>
@@ -136,6 +138,10 @@ export default {
     reload() {
       this.page = 1
       this.loadList()
+    },
+    onSizeChange(v) {
+      this.count = v
+      this.reload()
     },
     loadList() {
       if (!this.device || !this.device.id) return
