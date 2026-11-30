@@ -55,7 +55,7 @@
             <i class="el-icon-close mc-close" @click="selected = null" />
           </div>
           <div class="mc-row"><label>编号</label><span>{{ selected.gbCode || '—' }}</span></div>
-          <div class="mc-row"><label>类型</label><span>{{ selected.deviceType || '—' }}</span></div>
+          <div class="mc-row"><label>类型</label><span>{{ deviceTypeLabel(selected.deviceType) }}</span></div>
           <div class="mc-row"><label>地址</label><span>{{ selected.address || '—' }}</span></div>
           <div class="mc-row"><label>通道</label><span>{{ selected.channelCount }}</span></div>
           <div class="mc-row">
@@ -103,6 +103,7 @@ import 'ol/ol.css'
 import { listDeviceLocations, listDeviceChannels } from '@/api/device'
 import { listChildren, listNodeDevices } from '@/api/catalog'
 import { getMapConfig, saveMapConfig } from '@/api/map'
+import { getDictItems } from '@/utils/dict'
 import PlayerDialog from '@/components/player/PlayerDialog.vue'
 
 const DEFAULT_CENTER = [104.07329, 30.54496] // 成都（WGS84），仅初始视野
@@ -167,6 +168,7 @@ export default {
       vectorSource: null,
       hasCenter: false,
       tab: 'region',
+      deviceTypeMap: {},
       treeProps: { label: 'name', isLeaf: (d) => !!d.leaf }
     }
   },
@@ -186,6 +188,11 @@ export default {
     }
   },
   mounted() {
+    getDictItems('device_type').then((items) => {
+      const m = {}
+      ;(items || []).forEach((it) => { m[it.value] = it.label })
+      this.deviceTypeMap = m
+    }).catch(() => {})
     this.$nextTick(() => {
       this.initMap()
       this.loadConfig()
@@ -218,6 +225,9 @@ export default {
         this.map.getTargetElement().style.cursor = hit ? 'pointer' : ''
       })
       setTimeout(() => this.map && this.map.updateSize(), 60)
+    },
+    deviceTypeLabel(code) {
+      return this.deviceTypeMap[code] || code || '—'
     },
     iconBase(deviceType) {
       switch (deviceType) {
