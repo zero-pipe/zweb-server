@@ -121,11 +121,17 @@
             v-if="regionCompose.mode === 'unit'"
             v-model="regionCompose.pick"
             filterable
-            placeholder="选择基层接入单位编码（01–99）"
+            placeholder="选择基层单位序号（已建显示名称）"
             style="width: 100%"
             @change="onUnitPick"
           >
-            <el-option v-for="u in unitCodes" :key="u" :label="u" :value="u" />
+            <el-option
+              v-for="u in unitCodes"
+              :key="u"
+              :label="u + '　' + (regionCompose.unitUsed[u] ? regionCompose.unitUsed[u] : '未使用')"
+              :value="u"
+              :disabled="!!regionCompose.unitUsed[u]"
+            />
           </el-select>
           <el-select
             v-else
@@ -248,7 +254,7 @@ export default {
       manufacturerMap: {},
       deviceTypeMap: {},
       nodeDialog: { visible: false, title: '', saving: false, mode: 'create', form: { code: '', name: '', sort: 0, parentId: null } },
-      regionCompose: { mode: 'manual', pick: '', parentCode: '', options: [] },
+      regionCompose: { mode: 'manual', pick: '', parentCode: '', options: [], unitUsed: {} },
       unitCodes: Array.from({ length: 99 }, (_, i) => String(i + 1).padStart(2, '0')),
       build: { visible: false, loading: false, prov: '', city: '', dist: '', provs: [], cities: [], dists: [] },
       mapping: { visible: false, loading: false, saving: false, list: [], form: { regionCode: '', gbCode: '' } },
@@ -328,7 +334,7 @@ export default {
     },
     // 按上级编码长度决定「下一步选哪一级」：根→省、2位→市、4位→区县、6位→基层单位。
     setupRegionCompose(parent) {
-      this.regionCompose = { mode: 'manual', pick: '', parentCode: '', options: [] }
+      this.regionCompose = { mode: 'manual', pick: '', parentCode: '', options: [], unitUsed: {} }
       if (!this.isRegion) return
       const pcode = (parent && parent.code ? String(parent.code) : '').trim()
       let mode = 'manual'
@@ -345,7 +351,24 @@ export default {
       this.regionCompose.parentCode = pcode
       if (mode === 'province' || mode === 'city' || mode === 'district') {
         this.loadCivilOptions(parent ? pcode : '')
+      } else if (mode === 'unit' && parent) {
+        this.loadUnitUsed(parent.id, pcode)
       }
+    },
+    // 拉取该上级下已建的基层单位，序号→名称（已用序号置灰，未用显示未使用）。
+    loadUnitUsed(parentId, parentCode) {
+      listChildren('region', { parentId })
+        .then((data) => {
+          const used = {}
+          ;((data && data.list) || []).forEach((n) => {
+            const code = String(n.code || '')
+            if (parentCode && code.length === parentCode.length + 2 && code.startsWith(parentCode)) {
+              used[code.slice(-2)] = n.name
+            }
+          })
+          this.regionCompose.unitUsed = used
+        })
+        .catch(() => { this.regionCompose.unitUsed = {} })
     },
     loadCivilOptions(parentCode) {
       civilChildren(parentCode)
