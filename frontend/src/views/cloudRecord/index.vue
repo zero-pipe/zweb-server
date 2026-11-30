@@ -33,11 +33,8 @@
                       :content="segTip(seg)">
             <div class="tl-block" :style="blockStyle(seg)" @click="play(seg)" />
           </el-tooltip>
-          <div v-if="queryed && !segs.length" class="tl-empty">该日暂无录像</div>
         </div>
       </div>
-
-      <div v-if="!deviceId" class="hint">请选择设备与通道后查询录像</div>
 
       <el-table v-if="segs.length" :data="segs" size="small" border style="margin-top: 16px">
         <el-table-column type="index" label="#" width="50" align="center" />
@@ -221,9 +218,4 @@ export default {
   background: $brandBlue; opacity: 0.85; cursor: pointer; transition: opacity 0.15s;
   &:hover { opacity: 1; }
 }
-.tl-empty {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  color: $textHint; font-size: 13px;
-}
-.hint { color: $textHint; font-size: 13px; padding: $space3 0; }
 </style>
