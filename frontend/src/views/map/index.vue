@@ -53,6 +53,7 @@
  */
 import Map from 'ol/Map'
 import View from 'ol/View'
+import { defaults as defaultControls } from 'ol/control'
 import TileLayer from 'ol/layer/Tile'
 import XYZ from 'ol/source/XYZ'
 import VectorLayer from 'ol/layer/Vector'
@@ -170,6 +171,7 @@ export default {
       })
       this.map = new Map({
         target: this.$refs.mapEl,
+        controls: defaultControls({ zoomOptions: { position: 'bottom-right' } }),
         layers: [new TileLayer({ source: new XYZ({ urls: GAODE_TILES, crossOrigin: 'anonymous' }) }), vectorLayer],
         view: new View({ center: fromLonLat(wgs84ToGcj02(DEFAULT_CENTER[0], DEFAULT_CENTER[1])), zoom: 12 })
       })
