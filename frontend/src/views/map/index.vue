@@ -284,6 +284,14 @@ export default {
 }
 .map-canvas { width: 100%; height: 100%; }
 
+/* OpenLayers 缩放控件默认钉在左上，会与搜索工具条重叠；强制移到右下（避开左下图层例、右下版权） */
+.map-container ::v-deep .ol-zoom {
+  top: auto;
+  left: auto;
+  right: 12px;
+  bottom: 40px;
+}
+
 .map-toolbar {
   position: absolute; left: 16px; top: 16px; z-index: 10;
   display: flex; align-items: center; gap: $space2;
