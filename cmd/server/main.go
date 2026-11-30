@@ -11,6 +11,7 @@ import (
 
 	accessapp "zweb-server/internal/application/access"
 	"zweb-server/internal/application/auth"
+	catalogapp "zweb-server/internal/application/catalog"
 	channelapp "zweb-server/internal/application/channel"
 	deviceapp "zweb-server/internal/application/device"
 	dictapp "zweb-server/internal/application/dict"
@@ -19,6 +20,7 @@ import (
 	infraapp "zweb-server/internal/application/infra"
 	mediaapp "zweb-server/internal/application/media"
 	previewapp "zweb-server/internal/application/preview"
+	recordapp "zweb-server/internal/application/record"
 	"zweb-server/internal/config"
 	"zweb-server/internal/gbsip"
 	"zweb-server/internal/infrastructure/configfile"
@@ -26,6 +28,7 @@ import (
 	"zweb-server/internal/infrastructure/netprobe"
 	"zweb-server/internal/infrastructure/persistence"
 	"zweb-server/internal/infrastructure/redisprobe"
+	"zweb-server/internal/infrastructure/storageclient"
 	"zweb-server/internal/infrastructure/token"
 	httpiface "zweb-server/internal/interfaces/http"
 	"zweb-server/internal/interfaces/http/handler"
@@ -58,7 +61,9 @@ func main() {
 	eventRepo := persistence.NewEventRepository(db)
 	gbCfgRepo := persistence.NewGBConfigRepository(db)
 	mediaRepo := persistence.NewMediaRepository(db)
+	recordRepo := persistence.NewRecordRepository(db)
 	infraRepo := persistence.NewInfraRepository(db)
+	catalogRepo := persistence.NewCatalogRepository(db)
 
 	// GB28181 SIP 服务器（读 zws_gb_sip_config；配置不全则跳过）。
 	var sender accessapp.Sender
@@ -130,6 +135,17 @@ func main() {
 	}
 	previewSvc := previewapp.NewService(channelRepo, deviceRepo, mediaRepo, previewInviter, mediaClient)
 
+	// 录制：设备维度连续录制（复用预览取流 → ZCS 拉流落 PS）；看护器周期对齐任务与状态。
+	recordSvc := recordapp.NewService(recordRepo, deviceRepo, channelRepo, mediaRepo,
+		previewLiveAdapter{svc: previewSvc}, newStorageAdapter(storageclient.NewZCSClient()))
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			recordSvc.Reconcile(context.Background())
+		}
+	}()
+
 	// 媒体/存储节点心跳超时离线巡检。
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -151,6 +167,8 @@ func main() {
 	gbConfigHandler := handler.NewGBConfigHandler(gbconfigapp.NewService(gbCfgRepo))
 	mediaHandler := handler.NewMediaHandler(mediaSvc)
 	previewHandler := handler.NewPreviewHandler(previewSvc)
+	recordHandler := handler.NewRecordHandler(recordSvc)
+	catalogHandler := handler.NewCatalogHandler(catalogapp.NewService(catalogRepo))
 	infraSvc := infraapp.NewService(
 		infraRepo, netprobe.New(), cfg,
 		configfile.New(*cfgPath),
@@ -159,7 +177,7 @@ func main() {
 	)
 	infraHandler := handler.NewInfraHandler(infraSvc)
 
-	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, infraHandler, issuer)
+	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, recordHandler, infraHandler, catalogHandler, issuer)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("zws-web-base 启动于 %s", addr)

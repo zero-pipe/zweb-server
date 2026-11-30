@@ -12,9 +12,9 @@
     <div slot="title" class="zpd-header">
       <span class="zpd-live" :class="{ 'is-idle': !playing }">
         <i class="zpd-dot" />
-        <span class="zpd-live-label">{{ playing ? 'LIVE' : 'IDLE' }}</span>
+        <span class="zpd-live-label">{{ liveLabel }}</span>
       </span>
-      <span class="zpd-name">{{ channel.name || '实时预览' }}</span>
+      <span class="zpd-name">{{ channel.name || (isVod ? '录像回放' : '实时预览') }}</span>
       <span class="zpd-clock">{{ clock }}</span>
     </div>
 
@@ -56,6 +56,8 @@ export default {
   props: {
     visible: { type: Boolean, default: false },
     channel: { type: Object, default: () => ({}) },
+    // directUrl 非空时进入点播模式：直接播放该 FLV 地址，不做 live start/stop。
+    directUrl: { type: String, default: '' },
     width: { type: String, default: '1000px' }
   },
   data() {
@@ -68,6 +70,13 @@ export default {
       clockTimer: null
     }
   },
+  computed: {
+    isVod() { return !!this.directUrl },
+    liveLabel() {
+      if (this.isVod) return this.playing ? 'VOD' : 'IDLE'
+      return this.playing ? 'LIVE' : 'IDLE'
+    }
+  },
   watch: {
     visible(v) {
       if (v) {
@@ -75,6 +84,14 @@ export default {
         this.start()
       } else {
         this.stopClock()
+      }
+    },
+    directUrl(val) {
+      // 点播模式切换片段：直接换 url，Jessibuca watch 会自动重播。
+      if (this.visible && this.isVod && val) {
+        this.error = ''
+        this.playing = false
+        this.streamUrl = val
       }
     }
   },
@@ -94,6 +111,15 @@ export default {
       }
     },
     start() {
+      // 点播模式：直接播放给定地址。
+      if (this.isVod) {
+        this.error = ''
+        this.playing = false
+        this.loading = true
+        this.streamUrl = ''
+        this.$nextTick(() => { this.streamUrl = this.directUrl })
+        return
+      }
       if (!this.channel || !this.channel.id) return
       this.error = ''
       this.streamUrl = ''
@@ -116,7 +142,7 @@ export default {
       if (playing) this.loading = false
     },
     onClosed() {
-      if (this.channel && this.channel.id) {
+      if (!this.isVod && this.channel && this.channel.id) {
         stopLive(this.channel.id).catch(() => {})
       }
       this.streamUrl = ''

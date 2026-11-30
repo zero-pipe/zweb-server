@@ -1,0 +1,100 @@
+package handler
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+
+	recordapp "zweb-server/internal/application/record"
+	"zweb-server/internal/interfaces/http/response"
+)
+
+// RecordHandler 录制与云端录像接口（设备维度连续录制 + 云端录像回放）。
+type RecordHandler struct {
+	svc *recordapp.Service
+}
+
+func NewRecordHandler(svc *recordapp.Service) *RecordHandler { return &RecordHandler{svc: svc} }
+
+// ListDevices GET /api/v1/record/plans  设备录制总览。
+func (h *RecordHandler) ListDevices(c *gin.Context) {
+	list, err := h.svc.ListDevices(c.Request.Context())
+	if err != nil {
+		response.Fail(c, 7100, "加载录制总览失败")
+		return
+	}
+	response.OK(c, gin.H{"list": list, "total": len(list)})
+}
+
+// DeviceChannels GET /api/v1/record/plans/:deviceId/channels  设备下通道录像状态。
+func (h *RecordHandler) DeviceChannels(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("deviceId"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "设备 ID 非法")
+		return
+	}
+	list, err := h.svc.DeviceChannels(c.Request.Context(), id)
+	if err != nil {
+		response.Fail(c, 7100, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"list": list, "total": len(list)})
+}
+
+// Enable POST /api/v1/record/plans/:deviceId/enable  开启设备连续录制。
+func (h *RecordHandler) Enable(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("deviceId"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "设备 ID 非法")
+		return
+	}
+	// 部分通道失败也返回成功，并以 message 提示；前端按列表状态自行刷新。
+	msg := "已开启录制"
+	if err := h.svc.Enable(c.Request.Context(), id); err != nil {
+		msg = "部分通道开启失败：" + err.Error()
+	}
+	response.OK(c, gin.H{"message": msg})
+}
+
+// Disable POST /api/v1/record/plans/:deviceId/disable  停止设备连续录制。
+func (h *RecordHandler) Disable(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("deviceId"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "设备 ID 非法")
+		return
+	}
+	if err := h.svc.Disable(c.Request.Context(), id); err != nil {
+		response.Fail(c, 7100, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"message": "已停止录制"})
+}
+
+// ListCloud GET /api/v1/cloud-records?channelId=&start=&end=  某通道某天录像片段。
+func (h *RecordHandler) ListCloud(c *gin.Context) {
+	channelID, err := strconv.ParseInt(c.Query("channelId"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "通道 ID 非法")
+		return
+	}
+	start, _ := strconv.ParseInt(c.Query("start"), 10, 64)
+	end, _ := strconv.ParseInt(c.Query("end"), 10, 64)
+	res, err := h.svc.ListCloud(c.Request.Context(), channelID, start, end)
+	if err != nil {
+		response.Fail(c, 7101, err.Error())
+		return
+	}
+	response.OK(c, res)
+}
+
+// HookRecordPS POST /index/hook/on_record_ps  ZCS 录像封口回调（无鉴权）。
+func (h *RecordHandler) HookRecordPS(c *gin.Context) {
+	var p recordapp.PSEvent
+	if err := c.ShouldBindJSON(&p); err != nil {
+		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok"})
+		return
+	}
+	_ = h.svc.IngestRecordPS(&p)
+	c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok"})
+}

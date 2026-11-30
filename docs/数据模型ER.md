@@ -20,9 +20,9 @@
 | G 用户与配置 | **登录已实现**；国标 SIP 配置、数据字典、对象存储/MQTT 配置已建表 | `zws_user`、`zws_gb_sip_config`、`zws_dict_type`、`zws_dict_item`、`zws_object_store_config`、`zws_mqtt_config` |
 | A 物模型与接入 | **本期实现（第 1 批）** | `zws_device`、`zws_access_binding`、`zws_channel`、`zws_device_ext`、`zws_channel_ext`、`zws_stream_profile` |
 | B 能力体系 | **本期实现（第 1 批）** | `zws_protocol_operation`、`zws_capability` |
-| C 目录与归属 | 待实现 | （后续登记） |
+| C 目录与归属 | **本期实现** | `zws_region`、`zws_group`、`zws_catalog`、`zws_region_code_mapping` |
 | D 事件与报警 | **表已建（批次 3 起写入）** | `zws_event_type`、`zws_event`、`zws_alarm`、`zws_event_source`、`zws_event_subscription` |
-| E 媒体与存储 | 节点表本期实现（批次 5 预览前） | `zws_media_server`、`zws_storage_node`（其余媒体/存储表后续批次） |
+| E 媒体与存储 | 节点 + 录制/云端录像本期实现 | `zws_media_server`、`zws_storage_node`、`zws_record_plan`、`zws_record_plan_channel`、`zws_cloud_record` |
 | F 业务叠加 | 待实现 | （后续登记） |
 
 ## 2. 表定义
@@ -204,6 +204,79 @@
 - `tls_enabled TINYINT(1)`、`ca_cert / client_cert / client_key TEXT`（证书文件路径）
 - `create_time / update_time VARCHAR(50)`
 
+### 2.9 C 切片：目录与归属（行政区划 / 业务分组 / 目录挂载）
+
+> 本期实现。归属**唯一事实源**为 `zws_catalog`（多态多挂载）；`zws_region` / `zws_group` 各自自关联成树。
+> 旧工程「目录归属查 `channel_ext.gb_json` / civilCode 存通道扩展」的模式**不复制**。
+
+**`zws_region` 行政区划（自关联树）**
+
+- `id` BIGINT PK AI；`parent_id` BIGINT NULL，FK→`zws_region(id)` **ON DELETE SET NULL**
+- `code` VARCHAR(20) **UNIQUE**（区划码，如 `110101`）；`name` VARCHAR(128)；`sort` INT 默认 0
+- `create_time / update_time VARCHAR(50)`
+- 索引 `idx_region_parent(parent_id)`。
+- 「一键建树」按区划编码自动补齐上级链路（数据源 `internal/domain/civilcode`，已内嵌）。
+
+**`zws_group` 业务分组（自关联树）**
+
+- 结构同 `zws_region`：`id / parent_id(FK→zws_group SET NULL) / code(VARCHAR(20) UNIQUE) / name / sort / 时间`。
+- 业务分组码为本工程内部编码，不等同国标 215/216 节点码。
+
+**`zws_catalog` 目录挂载（多态多挂载）**
+
+- `id` BIGINT PK AI
+- `region_id` BIGINT NULL，FK→`zws_region` **ON DELETE CASCADE**
+- `group_id` BIGINT NULL，FK→`zws_group` **ON DELETE CASCADE**
+- `target_type` VARCHAR(16)（`device` / `channel`，本期只用 `device`）
+- `target_id` BIGINT（多态，应用层保证对象存在）
+- `sort` INT 默认 0；`create_time VARCHAR(50)`
+- 唯一键：`uk_catalog_region(region_id,target_type,target_id)`、`uk_catalog_group(group_id,target_type,target_id)`（NULL 互不冲突）。
+- 索引 `idx_catalog_target(target_type,target_id)`。
+- 应用层不变式：`region_id` / `group_id` **恰好一个非空**；同一设备可挂多个节点（「多挂载」），同节点不重复。
+- **⚠ 多态清理不变式**：`target_id` 多态**无外键**，删设备/通道时必须**应用层清理**对应 catalog 行，否则产生孤儿。
+  删设备时在 `DeviceRepository.DeleteDevice` 事务内一并删除 `(target_type='device' AND target_id=设备id)` 与该设备各通道的
+  `(target_type='channel' AND target_id∈通道ids)` 行；删区划/分组节点时其 catalog 行由 FK `ON DELETE CASCADE` 自动清除（不删设备本身）。
+
+**`zws_region_code_mapping` 区划→对外国标码映射（可空，单期仅配置）**
+
+- `region_id` BIGINT **PK**，FK→`zws_region` **ON DELETE CASCADE**
+- `gb_code` VARCHAR(20) NOT NULL（对外国标码，20 位数字；未配置则按默认规则推导）
+- `update_time VARCHAR(50)`
+- 本期只落配置并在 `/region` 页维护，供未来国标级联使用（级联本期不做）。
+
+### 2.10 E 切片：录制与云端录像（按设备连续录制 + 云端录像回放）
+
+> 录制统一由 **ZCS** 承担（MPEG-PS 落盘 + HTTP-FLV/RTSP 回放），ZMS 只做实时预览转封装。
+> **交互按设备维度**（一台设备一条录制配置，对其全部视频通道连续录制，无时段概念）；保留天数由 ZCS 全局配置决定。
+> **录像状态**（录制中/已停止/未添加）由后台看护器按 ZCS `record/list` 对齐回写，非手工维护。
+
+**`zws_record_plan` 设备录制配置**（一台设备一条）
+
+- `id` BIGINT PK AI
+- `device_id` BIGINT **UK**（一台设备一条）；`device_internal / device_gb_code VARCHAR(64)` 快照（展示用）
+- `enabled TINYINT(1)`：1 录制启用 / 0 停止
+- `remark VARCHAR(255)`
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_record_plan_channel` 计划→通道录制任务**（连续录制，每视频通道一条）
+
+- `id` BIGINT PK AI；`plan_id / device_id / channel_id BIGINT`
+- `channel_internal VARCHAR(64)` 通道内码
+- `channel_key VARCHAR(160)` **UK**：`<设备内码>_<通道内码>`（= 预览流名 = ZCS `channel`）
+- `rec_state TINYINT`：0 未录制 / 1 录制中 / 2 异常（看护器回写）
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_cloud_record` 云端录像片段**（ZCS `on_record_ps` 封口回调登记）
+
+- `id` BIGINT PK AI
+- `device_id / channel_id BIGINT`（**真实落值**，用于按通道+时间检索）
+- `device_internal / channel_internal / channel_key VARCHAR(160)`
+- `slot_id BIGINT`：ZCS 槽位号；`storage_node_id VARCHAR(128)`
+- `start_ms / end_ms / duration_ms / size_bytes BIGINT`（**统一毫秒**，无秒/毫秒混用）
+- `status TINYINT`：1 录制中 / 2 正常 / 3 残片
+- `create_time VARCHAR(50)`
+- 约束：`UNIQUE KEY (channel_key, slot_id)`；`KEY (channel_id, start_ms)`（天时间轴查询）；`KEY (start_ms)`
+
 ## 3. ER 图
 
 ```mermaid
@@ -278,6 +351,38 @@ erDiagram
         varchar value
         varchar label
         tinyint enabled
+    }
+    zws_region ||--o{ zws_region : "父/子"
+    zws_group ||--o{ zws_group : "父/子"
+    zws_region ||--o{ zws_catalog : "挂载"
+    zws_group ||--o{ zws_catalog : "挂载"
+    zws_device ||--o{ zws_catalog : "多态target_id"
+    zws_region ||--o| zws_region_code_mapping : "对外码"
+    zws_region {
+        bigint id PK
+        bigint parent_id
+        varchar code UK
+        varchar name
+        int sort
+    }
+    zws_group {
+        bigint id PK
+        bigint parent_id
+        varchar code UK
+        varchar name
+        int sort
+    }
+    zws_catalog {
+        bigint id PK
+        bigint region_id
+        bigint group_id
+        varchar target_type
+        bigint target_id
+        int sort
+    }
+    zws_region_code_mapping {
+        bigint region_id PK
+        varchar gb_code
     }
     zws_device ||--o{ zws_event : "产生事件"
     zws_channel ||--o{ zws_event : "通道事件"

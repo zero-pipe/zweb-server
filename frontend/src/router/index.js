@@ -12,6 +12,8 @@ import GBConfig from '@/views/gbConfig/index.vue'
 import MediaServer from '@/views/mediaServer/index.vue'
 import StorageNode from '@/views/storageNode/index.vue'
 import MediaSession from '@/views/mediaSession/index.vue'
+import RecordPlan from '@/views/recordPlan/index.vue'
+import CloudRecord from '@/views/cloudRecord/index.vue'
 import Infra from '@/views/infra/index.vue'
 import { primaryMenus } from '@/layout/menu'
 
@@ -27,6 +29,8 @@ const implemented = {
   '/mediaServer': MediaServer,
   '/mediaSession': MediaSession,
   '/storageNode': StorageNode,
+  '/recordPlan': RecordPlan,
+  '/cloudRecord': CloudRecord,
   '/infra': Infra
 }
 

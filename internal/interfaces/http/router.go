@@ -20,7 +20,9 @@ func NewRouter(
 	gbConfigHandler *handler.GBConfigHandler,
 	mediaHandler *handler.MediaHandler,
 	previewHandler *handler.PreviewHandler,
+	recordHandler *handler.RecordHandler,
 	infraHandler *handler.InfraHandler,
+	catalogHandler *handler.CatalogHandler,
 	issuer *token.Issuer,
 ) *gin.Engine {
 	r := gin.New()
@@ -29,7 +31,14 @@ func NewRouter(
 	r.GET("/health", func(c *gin.Context) { response.OK(c, gin.H{"status": "up"}) })
 
 	// 节点自注册/心跳 hook（ZMS/ZCS 回调，plain HTTP，无鉴权）。
-	r.POST("/index/hook/:event", mediaHandler.Hook)
+	// on_record_ps 为 ZCS 录像封口回调，分派给录制处理器登记云端录像片段。
+	r.POST("/index/hook/:event", func(c *gin.Context) {
+		if c.Param("event") == "on_record_ps" {
+			recordHandler.HookRecordPS(c)
+			return
+		}
+		mediaHandler.Hook(c)
+	})
 
 	v1 := r.Group("/api/v1")
 	{
@@ -95,6 +104,15 @@ func NewRouter(
 				storageNodes.PUT("/:id", mediaHandler.RenameStorageNode)
 			}
 
+			recordPlans := api.Group("/record/plans")
+			{
+				recordPlans.GET("", recordHandler.ListDevices)
+				recordPlans.GET("/:deviceId/channels", recordHandler.DeviceChannels)
+				recordPlans.POST("/:deviceId/enable", recordHandler.Enable)
+				recordPlans.POST("/:deviceId/disable", recordHandler.Disable)
+			}
+			api.GET("/cloud-records", recordHandler.ListCloud)
+
 			infra := api.Group("/infra")
 			{
 				infra.GET("/database", infraHandler.DatabaseOverview)
@@ -106,6 +124,33 @@ func NewRouter(
 				infra.GET("/mqtt", infraHandler.GetMQTT)
 				infra.PUT("/mqtt", infraHandler.SaveMQTT)
 				infra.POST("/mqtt/check", infraHandler.CheckMQTT)
+			}
+
+			// C 切片：目录与归属（行政区划 / 业务分组 / 设备挂载 / 区划编码映射）。
+			regions := api.Group("/regions")
+			{
+				regions.GET("/children", catalogHandler.RegionChildren)
+				regions.POST("", catalogHandler.RegionCreate)
+				regions.POST("/from-civil-code", catalogHandler.RegionBuildFromCivilCode)
+				regions.GET("/civil-codes", catalogHandler.RegionCivilChildren)
+				regions.GET("/code-mappings", catalogHandler.ListMappings)
+				regions.PUT("/code-mappings", catalogHandler.UpsertMapping)
+				regions.DELETE("/code-mappings/:id", catalogHandler.DeleteMapping)
+				regions.PUT("/:id", catalogHandler.RegionUpdate)
+				regions.DELETE("/:id", catalogHandler.RegionDelete)
+				regions.GET("/:id/devices", catalogHandler.RegionDevices)
+				regions.POST("/:id/devices", catalogHandler.RegionMountDevices)
+				regions.DELETE("/:id/devices", catalogHandler.RegionUnmountDevices)
+			}
+			groups := api.Group("/groups")
+			{
+				groups.GET("/children", catalogHandler.GroupChildren)
+				groups.POST("", catalogHandler.GroupCreate)
+				groups.PUT("/:id", catalogHandler.GroupUpdate)
+				groups.DELETE("/:id", catalogHandler.GroupDelete)
+				groups.GET("/:id/devices", catalogHandler.GroupDevices)
+				groups.POST("/:id/devices", catalogHandler.GroupMountDevices)
+				groups.DELETE("/:id/devices", catalogHandler.GroupUnmountDevices)
 			}
 		}
 	}

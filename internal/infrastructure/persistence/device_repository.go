@@ -169,7 +169,20 @@ func (r *DeviceRepository) SetOnline(id int64, online bool, status string) error
 }
 
 func (r *DeviceRepository) DeleteDevice(id int64) error {
-	return r.db.Delete(&model.Device{}, id).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		// zws_catalog.target_id 多态无外键：删设备前先清理其 device/channel 挂载，避免孤儿。
+		// 删区划/分组节点时 catalog 行由 region_id/group_id 的 FK CASCADE 自动清除（不动设备）。
+		if err := tx.Exec(
+			`DELETE FROM zws_catalog
+			  WHERE (target_type = 'device' AND target_id = ?)
+			     OR (target_type = 'channel' AND target_id IN (SELECT id FROM zws_channel WHERE device_id = ?))`,
+			id, id,
+		).Error; err != nil {
+			return err
+		}
+		// 绑定/通道/扩展/码流/能力等由既有 FK ON DELETE CASCADE 清理。
+		return tx.Delete(&model.Device{}, id).Error
+	})
 }
 
 // --- 绑定 ---

@@ -212,6 +212,75 @@ INSERT INTO `zws_protocol_operation` (`protocol`, `operation`, `label`, `enabled
 ('onvif',   'preset',  '预置位',  1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
 
 -- ===========================================================================
+-- C. 目录与归属 —— 行政区划 / 业务分组 / 目录挂载 / 区划编码映射
+--    归属唯一事实源 = zws_catalog（多态多挂载）；删设备须应用层清理 target 行。
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_region`;
+CREATE TABLE `zws_region`
+(
+    `id`          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `parent_id`   BIGINT       DEFAULT NULL COMMENT '上级区划（自关联）',
+    `code`        VARCHAR(20)  NOT NULL COMMENT '区划码（如 110101）',
+    `name`        VARCHAR(128) NOT NULL DEFAULT '' COMMENT '区划名称',
+    `sort`        INT          NOT NULL DEFAULT 0 COMMENT '排序',
+    `create_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_region_code` (`code`),
+    KEY `idx_region_parent` (`parent_id`),
+    CONSTRAINT `fk_region_parent` FOREIGN KEY (`parent_id`) REFERENCES `zws_region` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='行政区划（自关联树）';
+
+DROP TABLE IF EXISTS `zws_group`;
+CREATE TABLE `zws_group`
+(
+    `id`          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `parent_id`   BIGINT       DEFAULT NULL COMMENT '上级分组（自关联）',
+    `code`        VARCHAR(20)  NOT NULL COMMENT '业务分组码',
+    `name`        VARCHAR(128) NOT NULL DEFAULT '' COMMENT '分组名称',
+    `sort`        INT          NOT NULL DEFAULT 0 COMMENT '排序',
+    `create_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_group_code` (`code`),
+    KEY `idx_group_parent` (`parent_id`),
+    CONSTRAINT `fk_group_parent` FOREIGN KEY (`parent_id`) REFERENCES `zws_group` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='业务分组（自关联树）';
+
+DROP TABLE IF EXISTS `zws_catalog`;
+CREATE TABLE `zws_catalog`
+(
+    `id`          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `region_id`   BIGINT      DEFAULT NULL COMMENT '所属区划节点（与 group_id 恰一个非空）',
+    `group_id`    BIGINT      DEFAULT NULL COMMENT '所属分组节点（与 region_id 恰一个非空）',
+    `target_type` VARCHAR(16) NOT NULL COMMENT '挂载对象类型 device|channel',
+    `target_id`   BIGINT      NOT NULL COMMENT '挂载对象 id（多态，应用层保证存在）',
+    `sort`        INT         NOT NULL DEFAULT 0 COMMENT '排序',
+    `create_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_catalog_region` (`region_id`, `target_type`, `target_id`),
+    UNIQUE KEY `uk_catalog_group` (`group_id`, `target_type`, `target_id`),
+    KEY `idx_catalog_target` (`target_type`, `target_id`),
+    CONSTRAINT `fk_catalog_region` FOREIGN KEY (`region_id`) REFERENCES `zws_region` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_catalog_group` FOREIGN KEY (`group_id`) REFERENCES `zws_group` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='目录挂载（多态多挂载）';
+
+DROP TABLE IF EXISTS `zws_region_code_mapping`;
+CREATE TABLE `zws_region_code_mapping`
+(
+    `region_id`   BIGINT      NOT NULL COMMENT '区划节点',
+    `gb_code`     VARCHAR(20) NOT NULL COMMENT '对外国标码（20 位数字）',
+    `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`region_id`),
+    CONSTRAINT `fk_region_code_mapping_region` FOREIGN KEY (`region_id`) REFERENCES `zws_region` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='区划→对外国标码映射';
+
+-- ===========================================================================
 -- D. 事件与报警 —— 事件类型 / 事件信封 / 报警投影 / 事件来源 / 订阅状态
 --    （批次 3/4 起由 gb28181 / onvif 驱动写入）
 -- ===========================================================================
@@ -541,3 +610,66 @@ CREATE TABLE `zws_storage_node`
     UNIQUE KEY `uk_storage_node_id` (`node_id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='存储节点（ZCS 自注册）';
+
+-- ===========================================================================
+-- E. 录制与云端录像 —— 按设备连续录制（ZCS 落 PS）；云端录像片段由 on_record_ps 回调登记
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_record_plan`;
+CREATE TABLE `zws_record_plan`
+(
+    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `device_id`       BIGINT       NOT NULL COMMENT '设备 ID（一台设备一条配置）',
+    `device_internal` VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '设备内码（快照）',
+    `device_gb_code`  VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '设备国标编码（快照）',
+    `enabled`         TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 录制启用 / 0 停止',
+    `remark`          VARCHAR(255) NOT NULL DEFAULT '' COMMENT '备注',
+    `create_time`     VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`     VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_device_id` (`device_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='设备录制配置（按设备连续录制）';
+
+DROP TABLE IF EXISTS `zws_record_plan_channel`;
+CREATE TABLE `zws_record_plan_channel`
+(
+    `id`               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `plan_id`          BIGINT       NOT NULL COMMENT '录制配置 ID',
+    `device_id`        BIGINT       NOT NULL COMMENT '设备 ID',
+    `channel_id`       BIGINT       NOT NULL COMMENT '通道 ID',
+    `channel_internal` VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '通道内码',
+    `channel_key`      VARCHAR(160) NOT NULL COMMENT '设备内码_通道内码（= ZCS channel）',
+    `rec_state`        TINYINT      NOT NULL DEFAULT 0 COMMENT '0 未录制 / 1 录制中 / 2 异常',
+    `create_time`      VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`      VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_channel_key` (`channel_key`),
+    KEY `idx_plan_id` (`plan_id`),
+    KEY `idx_device_id` (`device_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='计划→通道录制任务（连续录制）';
+
+DROP TABLE IF EXISTS `zws_cloud_record`;
+CREATE TABLE `zws_cloud_record`
+(
+    `id`               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `device_id`        BIGINT       NOT NULL DEFAULT 0 COMMENT '设备 ID（由 channel_key 回填）',
+    `channel_id`       BIGINT       NOT NULL DEFAULT 0 COMMENT '通道 ID（由 channel_key 回填）',
+    `device_internal`  VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '设备内码',
+    `channel_internal` VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '通道内码',
+    `channel_key`      VARCHAR(160) NOT NULL COMMENT '设备内码_通道内码（ZCS channel）',
+    `slot_id`          BIGINT       NOT NULL DEFAULT 0 COMMENT 'ZCS 槽位号',
+    `start_ms`         BIGINT       NOT NULL DEFAULT 0 COMMENT '段起(ms, UTC)',
+    `end_ms`           BIGINT       NOT NULL DEFAULT 0 COMMENT '段止(ms, UTC)',
+    `duration_ms`      BIGINT       NOT NULL DEFAULT 0 COMMENT '时长(ms)',
+    `size_bytes`       BIGINT       NOT NULL DEFAULT 0 COMMENT '文件字节数',
+    `storage_node_id`  VARCHAR(128) NOT NULL DEFAULT '' COMMENT '存储节点标识',
+    `status`           TINYINT      NOT NULL DEFAULT 2 COMMENT '1 录制中 / 2 正常 / 3 残片',
+    `create_time`      VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_channel_slot` (`channel_key`, `slot_id`),
+    KEY `idx_channel_time` (`channel_id`, `start_ms`),
+    KEY `idx_start_ms` (`start_ms`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='云端录像片段（on_record_ps 封口登记）';
