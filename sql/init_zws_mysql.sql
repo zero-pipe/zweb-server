@@ -8,26 +8,65 @@ CREATE DATABASE IF NOT EXISTS `zws_base` DEFAULT CHARSET utf8mb4 COLLATE utf8mb4
 USE `zws_base`;
 
 DROP TABLE IF EXISTS `zws_user`;
+
+-- G. 角色（用户归属；权限码 = 前端一级菜单 id，'*' 表示全部）
+DROP TABLE IF EXISTS `zws_role`;
+CREATE TABLE `zws_role`
+(
+    `id`          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `name`        VARCHAR(50)  NOT NULL COMMENT '角色名称',
+    `authority`   VARCHAR(512) NOT NULL DEFAULT '[]' COMMENT '权限：* 或 JSON 数组（一级菜单码）',
+    `builtin`     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '内置管理员角色：权限固定、不可删',
+    `create_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_role_name` (`name`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='角色';
+
+INSERT INTO `zws_role` (`id`, `name`, `authority`, `builtin`, `create_time`, `update_time`)
+VALUES (1, '管理员', '*', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+
 CREATE TABLE `zws_user`
 (
     `id`          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
     `username`    VARCHAR(64) NOT NULL COMMENT '登录名',
     `password`    VARCHAR(100) NOT NULL COMMENT '密码哈希（bcrypt，60 字节）',
+    `role_id`     BIGINT      NOT NULL DEFAULT 1 COMMENT '角色 id（zws_role）',
     `nickname`    VARCHAR(64) NOT NULL DEFAULT '' COMMENT '昵称',
     `enabled`     TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '是否启用：1 启用 0 禁用',
     `last_login`  VARCHAR(50) NOT NULL DEFAULT '' COMMENT '最后登录时间',
     `create_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
     `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_user_username` (`username`)
+    UNIQUE KEY `uk_user_username` (`username`),
+    KEY `idx_user_role` (`role_id`),
+    CONSTRAINT `fk_user_role` FOREIGN KEY (`role_id`) REFERENCES `zws_role` (`id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='用户';
 
--- 默认管理员 admin / admin（bcrypt cost=10）。
+-- 默认管理员 admin / admin（bcrypt cost=10，内置管理员角色 role_id=1）。
 -- 如需重置密码：`go run ./cmd/hashpass 新密码` 生成新哈希替换 password 列。
-INSERT INTO `zws_user` (`username`, `password`, `nickname`, `enabled`, `create_time`, `update_time`)
-VALUES ('admin', '$2a$10$59EFZVSdX8L0MrhbTEccfO4lCAHu.i0HCFcbkVRnDyyA.Px3v/DJO', '管理员', 1,
+INSERT INTO `zws_user` (`username`, `password`, `role_id`, `nickname`, `enabled`, `create_time`, `update_time`)
+VALUES ('admin', '$2a$10$59EFZVSdX8L0MrhbTEccfO4lCAHu.i0HCFcbkVRnDyyA.Px3v/DJO', 1, '管理员', 1,
         DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+
+-- G. 对外接入密钥（外部集成方携带 ?token=；列表只回显掩码）
+DROP TABLE IF EXISTS `zws_access_token`;
+CREATE TABLE `zws_access_token`
+(
+    `id`          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `name`        VARCHAR(128) NOT NULL COMMENT '集成方名称',
+    `token`       VARCHAR(128) NOT NULL COMMENT '密钥串（敏感，列表掩码）',
+    `enabled`     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '是否启用：1 启用 0 停用',
+    `remark`      VARCHAR(255) NOT NULL DEFAULT '' COMMENT '备注',
+    `create_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_access_token_token` (`token`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='对外接入密钥';
+
 
 -- ===========================================================================
 -- A. 物模型与接入 —— 设备 / 接入绑定 / 通道 / 扩展 / 码流
@@ -610,6 +649,24 @@ CREATE TABLE `zws_storage_node`
     UNIQUE KEY `uk_storage_node_id` (`node_id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='存储节点（ZCS 自注册）';
+
+-- ===========================================================================
+-- G. 电子地图配置 —— 单行（id=1）：默认中心点 + 缩放；center_lng/lat 为高德底图显示坐标(GCJ02)
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_map_config`;
+CREATE TABLE `zws_map_config`
+(
+    `id`          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键（固定 1）',
+    `center_lng`  DOUBLE      NULL COMMENT '默认中心经度（GCJ02，未配置为空）',
+    `center_lat`  DOUBLE      NULL COMMENT '默认中心纬度（GCJ02，未配置为空）',
+    `zoom`        INT         NOT NULL DEFAULT 12 COMMENT '默认缩放级别',
+    `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='电子地图配置（默认中心点/缩放）';
+ —— 按设备连续录制（ZCS 落 PS）；云端录像片段由 on_record_ps 回调登记
+-- ===========================================================================
 
 -- ===========================================================================
 -- E. 录制与云端录像 —— 按设备连续录制（ZCS 落 PS）；云端录像片段由 on_record_ps 回调登记

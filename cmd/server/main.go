@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	accessapp "zweb-server/internal/application/access"
+	accesstokenapp "zweb-server/internal/application/accesstoken"
 	"zweb-server/internal/application/auth"
 	catalogapp "zweb-server/internal/application/catalog"
 	channelapp "zweb-server/internal/application/channel"
@@ -18,9 +19,12 @@ import (
 	eventapp "zweb-server/internal/application/event"
 	gbconfigapp "zweb-server/internal/application/gbconfig"
 	infraapp "zweb-server/internal/application/infra"
+	mapcfgapp "zweb-server/internal/application/mapcfg"
 	mediaapp "zweb-server/internal/application/media"
 	previewapp "zweb-server/internal/application/preview"
 	recordapp "zweb-server/internal/application/record"
+	roleapp "zweb-server/internal/application/role"
+	userapp "zweb-server/internal/application/user"
 	"zweb-server/internal/config"
 	"zweb-server/internal/gbsip"
 	"zweb-server/internal/infrastructure/configfile"
@@ -64,6 +68,9 @@ func main() {
 	recordRepo := persistence.NewRecordRepository(db)
 	infraRepo := persistence.NewInfraRepository(db)
 	catalogRepo := persistence.NewCatalogRepository(db)
+	mapConfigRepo := persistence.NewMapConfigRepository(db)
+	roleRepo := persistence.NewRoleRepository(db)
+	accessTokenRepo := persistence.NewAccessTokenRepository(db)
 
 	// GB28181 SIP 服务器（读 zws_gb_sip_config；配置不全则跳过）。
 	var sender accessapp.Sender
@@ -176,8 +183,12 @@ func main() {
 		redisprobe.New(cfg.Redis),
 	)
 	infraHandler := handler.NewInfraHandler(infraSvc)
+	mapConfigHandler := handler.NewMapConfigHandler(mapcfgapp.NewService(mapConfigRepo))
+	userHandler := handler.NewUserHandler(userapp.NewService(userRepo, roleRepo))
+	roleHandler := handler.NewRoleHandler(roleapp.NewService(roleRepo, userRepo))
+	accessTokenHandler := handler.NewAccessTokenHandler(accesstokenapp.NewService(accessTokenRepo))
 
-	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, recordHandler, infraHandler, catalogHandler, issuer)
+	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, recordHandler, infraHandler, catalogHandler, mapConfigHandler, userHandler, roleHandler, accessTokenHandler, issuer)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("zws-web-base 启动于 %s", addr)

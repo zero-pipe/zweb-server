@@ -55,6 +55,7 @@
 
 <script>
 import { primaryMenus, findPrimaryByPath } from '@/layout/menu'
+import { filterMenusByPerm } from '@/utils/permission'
 
 export default {
   name: 'Sidebar',
@@ -69,7 +70,8 @@ export default {
       return this.$store.state.app.sidebar
     },
     menus() {
-      return primaryMenus
+      const user = this.$store.state.user
+      return filterMenusByPerm(primaryMenus, user ? user.perms : null)
     },
     isCollapse() {
       return !this.sidebar.opened

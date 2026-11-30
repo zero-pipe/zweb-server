@@ -8,6 +8,7 @@
                 prefix-icon="el-icon-search" style="width: 200px" />
       <el-checkbox v-model="onlyOnline" class="tb-check">只看在线</el-checkbox>
       <el-button size="small" icon="el-icon-refresh-right" :loading="loading" @click="load">刷新</el-button>
+      <el-button size="small" icon="el-icon-location-outline" @click="saveCenter">设为默认中心</el-button>
       <span class="tb-count">已定位 {{ list.length }} 台 · 显示 {{ filtered.length }} 台</span>
     </div>
 
@@ -64,8 +65,9 @@ import Style from 'ol/style/Style'
 import CircleStyle from 'ol/style/Circle'
 import Stroke from 'ol/style/Stroke'
 import Fill from 'ol/style/Fill'
-import { fromLonLat } from 'ol/proj'
+import { fromLonLat, toLonLat } from 'ol/proj'
 import { listDeviceLocations, listDeviceChannels } from '@/api/device'
+import { getMapConfig, saveMapConfig } from '@/api/map'
 import PlayerDialog from '@/components/player/PlayerDialog.vue'
 
 const DEFAULT_CENTER = [117.227239, 31.820586] // 合肥（WGS84），仅初始视野
@@ -128,7 +130,8 @@ export default {
       playerVisible: false,
       playerChannel: {},
       map: null,
-      vectorSource: null
+      vectorSource: null,
+      hasCenter: false
     }
   },
   computed: {
@@ -149,7 +152,7 @@ export default {
   mounted() {
     this.$nextTick(() => {
       this.initMap()
-      this.load()
+      this.loadConfig()
     })
   },
   beforeDestroy() {
@@ -195,10 +198,35 @@ export default {
         .then((d) => {
           this.list = (d && d.list) || []
           this.renderMarkers()
-          this.fitAll()
+          // 已配置默认中心：保持配置视野；否则自适应到全部标记。
+          if (!this.hasCenter) this.fitAll()
         })
         .catch(() => {})
         .finally(() => { this.loading = false })
+    },
+    loadConfig() {
+      getMapConfig()
+        .then((d) => {
+          const cfg = d && d.config
+          if (cfg && cfg.centerLng != null && cfg.centerLat != null && this.map) {
+            this.hasCenter = true
+            this.map.getView().setCenter(fromLonLat([cfg.centerLng, cfg.centerLat]))
+            this.map.getView().setZoom(cfg.zoom || 12)
+          }
+        })
+        .catch(() => {})
+        .finally(() => { this.load() })
+    },
+    saveCenter() {
+      if (!this.map) return
+      const view = this.map.getView()
+      const c = toLonLat(view.getCenter())
+      saveMapConfig({ centerLng: c[0], centerLat: c[1], zoom: Math.round(view.getZoom()) })
+        .then(() => {
+          this.hasCenter = true
+          this.$message.success('已设为默认中心，下次进入将定位到此')
+        })
+        .catch(() => {})
     },
     renderMarkers() {
       if (!this.vectorSource) return

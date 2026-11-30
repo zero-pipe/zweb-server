@@ -17,7 +17,7 @@
 
 | 切片 | 状态 | 涉及表 |
 |---|---|---|
-| G 用户与配置 | **登录已实现**；国标 SIP 配置、数据字典、对象存储/MQTT 配置已建表 | `zws_user`、`zws_gb_sip_config`、`zws_dict_type`、`zws_dict_item`、`zws_object_store_config`、`zws_mqtt_config` |
+| G 用户与配置 | **登录、用户/角色、接入鉴权已实现**；国标 SIP 配置、数据字典、对象存储/MQTT 配置已建表 | `zws_user`、`zws_role`、`zws_access_token`、`zws_gb_sip_config`、`zws_dict_type`、`zws_dict_item`、`zws_object_store_config`、`zws_mqtt_config` |
 | A 物模型与接入 | **本期实现（第 1 批）** | `zws_device`、`zws_access_binding`、`zws_channel`、`zws_device_ext`、`zws_channel_ext`、`zws_stream_profile` |
 | B 能力体系 | **本期实现（第 1 批）** | `zws_protocol_operation`、`zws_capability` |
 | C 目录与归属 | **本期实现** | `zws_region`、`zws_group`、`zws_catalog`、`zws_region_code_mapping` |
@@ -34,15 +34,16 @@
 | id | BIGINT PK AI | 主键 |
 | username | VARCHAR(64) UNIQUE | 登录名 |
 | password | VARCHAR(100) | bcrypt 哈希（60 字节，留余量） |
+| role_id | BIGINT | 角色 id → `zws_role.id`（默认 1 = 内置管理员） |
 | nickname | VARCHAR(64) | 昵称 |
 | enabled | TINYINT(1) | 1 启用 / 0 禁用 |
 | last_login | VARCHAR(50) | 最后登录时间 |
 | create_time | VARCHAR(50) | 创建时间 |
 | update_time | VARCHAR(50) | 更新时间 |
 
-唯一约束：`uk_user_username(username)`。
+唯一约束：`uk_user_username(username)`；外键 `fk_user_role(role_id) → zws_role(id)`（RESTRICT，角色被引用不可删）。
 
-种子：`admin / admin`（bcrypt cost=10）。重置密码：`go run ./cmd/hashpass <新密码>`。
+种子：`admin / admin`（bcrypt cost=10，role_id=1）。重置密码：`go run ./cmd/hashpass <新密码>`。
 
 ### 2.2 A 切片：设备与接入（第 1 批）
 
@@ -277,6 +278,51 @@
 - `create_time VARCHAR(50)`
 - 约束：`UNIQUE KEY (channel_key, slot_id)`；`KEY (channel_id, start_ms)`（天时间轴查询）；`KEY (start_ms)`
 
+### 2.11 G 切片：角色与接入鉴权
+
+> 角色权限为**一级菜单（能力域）可见性**，权限码与 `frontend/src/layout/menu.js` 的 `primaryMenus[].id` 一一对应：`app / access / media / storage / org / ops / user`。
+> 本批只做菜单可见性（登录返回权限码，前端侧栏按权限过滤）；接口级鉴权后续接入。
+
+**`zws_role` 角色**
+
+- `id` BIGINT PK AI
+- `name VARCHAR(50)` UK
+- `authority VARCHAR(512)`：`*` 表示全部菜单；否则为 JSON 数组（菜单码），如 `["access","media"]`
+- `builtin TINYINT(1)`：1 = 内置管理员角色（固定全部权限，不可删除）
+- `create_time / update_time VARCHAR(50)`
+
+种子：`(1, '管理员', '*', 1)`；内置角色权限固定，仅名称可改。
+校验：菜单码必须在上述 7 个之内；删除角色前若仍有用户引用则阻断（DB 外键 RESTRICT + 应用层提示）。
+
+**`zws_access_token` 对外接入密钥**
+
+> 供外部集成方携带（如推/拉流 URL 的 `?token=`）的凭证。列表**只回显掩码**（如 `abcd****wxyz`），完整串仅在「新建 / 重置」时返回一次。
+
+- `id` BIGINT PK AI
+- `name VARCHAR(128)` 集成方名称
+- `token VARCHAR(128)` UK（密钥串，长度 ≤128，不含英文逗号）
+- `enabled TINYINT(1)` 默认 1；停用即失效
+- `remark VARCHAR(255)`
+- `create_time / update_time VARCHAR(50)`
+
+**权限码解析规则**
+
+- `role_id = 1`（内置管理员）或 `authority = '*'` → 返回全部菜单码。
+- 其余按 JSON 数组解析并去重、过滤未知码；解析失败视为无权限。
+- 登录 / `GET /api/v1/auth/profile` 返回用户角色与权限码；前端侧栏据此只渲染有权限的一级菜单。
+
+### 2.11 G 切片：电子地图配置（默认中心点）
+
+> 单行（`id=1`）。页面 `/map` 进入时读取该中心点/缩放作为初始视野；用户在工具栏「设为默认中心」保存当前视图中心+缩放。
+> `center_lng/center_lat` 存**高德底图显示坐标（GCJ02）**，可空（空=未配置，前端用内置默认视野）。
+
+**`zws_map_config` 电子地图配置**
+
+- `id` BIGINT PK（固定 1）
+- `center_lng / center_lat DOUBLE NULL`（默认中心，GCJ02）
+- `zoom INT` 默认 12
+- `update_time VARCHAR(50)`
+
 ## 3. ER 图
 
 ```mermaid
@@ -350,6 +396,25 @@ erDiagram
         varchar type_code
         varchar value
         varchar label
+        tinyint enabled
+    }
+    zws_role ||--o{ zws_user : "角色"
+    zws_role {
+        bigint id PK
+        varchar name UK
+        varchar authority
+        tinyint builtin
+    }
+    zws_user {
+        bigint id PK
+        varchar username UK
+        bigint role_id
+        tinyint enabled
+    }
+    zws_access_token {
+        bigint id PK
+        varchar token UK
+        varchar name
         tinyint enabled
     }
     zws_region ||--o{ zws_region : "父/子"

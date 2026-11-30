@@ -46,7 +46,10 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 // Profile GET /api/v1/auth/profile
 func (h *AuthHandler) Profile(c *gin.Context) {
-	uid, _ := c.Get("uid")
-	username, _ := c.Get("username")
-	response.OK(c, gin.H{"uid": uid, "username": username})
+	view, err := h.svc.Profile(c.Request.Context(), currentUID(c))
+	if err != nil {
+		response.Fail(c, 1003, "读取用户资料失败")
+		return
+	}
+	response.OK(c, view)
 }

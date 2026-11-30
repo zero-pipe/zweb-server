@@ -23,6 +23,10 @@ func NewRouter(
 	recordHandler *handler.RecordHandler,
 	infraHandler *handler.InfraHandler,
 	catalogHandler *handler.CatalogHandler,
+	mapConfigHandler *handler.MapConfigHandler,
+	userHandler *handler.UserHandler,
+	roleHandler *handler.RoleHandler,
+	accessTokenHandler *handler.AccessTokenHandler,
 	issuer *token.Issuer,
 ) *gin.Engine {
 	r := gin.New()
@@ -87,6 +91,8 @@ func NewRouter(
 			api.GET("/alarms", eventHandler.ListAlarms)
 			api.PUT("/alarms/:id/disposal", eventHandler.DisposeAlarm)
 			api.GET("/map/devices", deviceHandler.MapLocations)
+			api.GET("/map/config", mapConfigHandler.Get)
+			api.PUT("/map/config", mapConfigHandler.Save)
 
 			gbConfig := api.Group("/gb-config")
 			{
@@ -152,6 +158,33 @@ func NewRouter(
 				groups.GET("/:id/devices", catalogHandler.GroupDevices)
 				groups.POST("/:id/devices", catalogHandler.GroupMountDevices)
 				groups.DELETE("/:id/devices", catalogHandler.GroupUnmountDevices)
+			}
+
+			// G 切片：用户 / 角色 / 接入鉴权。
+			users := api.Group("/users")
+			{
+				users.GET("", userHandler.List)
+				users.POST("", userHandler.Create)
+				users.PUT("/:id", userHandler.Update)
+				users.PUT("/:id/password", userHandler.ResetPassword)
+				users.DELETE("/:id", userHandler.Delete)
+			}
+			roles := api.Group("/roles")
+			{
+				roles.GET("", roleHandler.List)
+				roles.GET("/menus", roleHandler.Menus)
+				roles.POST("", roleHandler.Create)
+				roles.PUT("/:id", roleHandler.Update)
+				roles.DELETE("/:id", roleHandler.Delete)
+			}
+			tokens := api.Group("/access-tokens")
+			{
+				tokens.GET("", accessTokenHandler.List)
+				tokens.POST("", accessTokenHandler.Create)
+				tokens.PUT("/:id", accessTokenHandler.Update)
+				tokens.PUT("/:id/enabled", accessTokenHandler.SetEnabled)
+				tokens.POST("/:id/reset", accessTokenHandler.Reset)
+				tokens.DELETE("/:id", accessTokenHandler.Delete)
 			}
 		}
 	}

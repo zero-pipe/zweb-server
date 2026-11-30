@@ -5,12 +5,14 @@ import (
 	"errors"
 	"time"
 
+	domainrole "zweb-server/internal/domain/role"
 	"zweb-server/internal/domain/user"
 )
 
 var (
 	ErrInvalidCredentials = errors.New("用户名或密码错误")
 	ErrUserDisabled       = errors.New("账号已被禁用")
+	ErrUserNotFound       = errors.New("用户不存在")
 )
 
 // TokenIssuer 由 infrastructure 层实现（JWT）。application 只依赖此抽象。
@@ -38,11 +40,24 @@ func NewService(users user.Repository, issuer TokenIssuer, expire time.Duration)
 	return &Service{users: users, issuer: issuer, expire: expire, now: time.Now}
 }
 
+// UserView 登录/资料返回的用户视图（附带菜单权限码）。
+type UserView struct {
+	*user.User
+	Perms []string `json:"perms"`
+}
+
+func newUserView(u *user.User) *UserView {
+	if u == nil {
+		return nil
+	}
+	return &UserView{User: u, Perms: domainrole.ParseAuthority(u.RoleID, u.RoleAuthority)}
+}
+
 // LoginResult 登录成功返回。
 type LoginResult struct {
-	Token    string     `json:"token"`
-	ExpireAt int64      `json:"expireAt"`
-	User     *user.User `json:"user"`
+	Token    string    `json:"token"`
+	ExpireAt int64     `json:"expireAt"`
+	User     *UserView `json:"user"`
 }
 
 // Login 校验账号密码并签发 token。
@@ -74,5 +89,17 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 	// 最后登录时间回写（失败不影响登录结果）。
 	_ = s.users.TouchLastLogin(cred.User.ID, s.now().Format(timeLayout))
 
-	return &LoginResult{Token: token, ExpireAt: expireAt.Unix(), User: cred.User}, nil
+	return &LoginResult{Token: token, ExpireAt: expireAt.Unix(), User: newUserView(cred.User)}, nil
+}
+
+// Profile 返回当前登录用户的资料与权限码。
+func (s *Service) Profile(ctx context.Context, uid int64) (*UserView, error) {
+	u, err := s.users.GetByID(uid)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, ErrUserNotFound
+	}
+	return newUserView(u), nil
 }

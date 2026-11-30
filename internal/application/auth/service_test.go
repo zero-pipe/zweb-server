@@ -25,6 +25,29 @@ func (f *fakeRepo) FindCredentialsByUsername(username string) (*user.Credentials
 func (f *fakeRepo) TouchLastLogin(id int64, at string) error { f.touched = true; return nil }
 func (f *fakeRepo) Count() (int64, error)                     { return 1, nil }
 
+func (f *fakeRepo) GetByID(id int64) (*user.User, error) {
+	if f.cred != nil && f.cred.User.ID == id {
+		return f.cred.User, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) GetByUsername(username string) (*user.User, error) {
+	if f.cred != nil && f.cred.User.Username == username {
+		return f.cred.User, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) List(page, count int, filter user.ListFilter) ([]*user.User, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeRepo) Create(username, nickname, passwordHash string, roleID int64, enabled bool) (*user.User, error) {
+	return nil, nil
+}
+func (f *fakeRepo) Update(id int64, nickname string, roleID int64, enabled bool) error { return nil }
+func (f *fakeRepo) UpdatePassword(id int64, passwordHash string) error                 { return nil }
+func (f *fakeRepo) Delete(id int64) error                                              { return nil }
+func (f *fakeRepo) CountByRole(roleID int64) (int64, error)                            { return 0, nil }
+
 func newSvc(t *testing.T, pw string, enabled bool) (*Service, *fakeRepo) {
 	t.Helper()
 	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
@@ -32,7 +55,7 @@ func newSvc(t *testing.T, pw string, enabled bool) (*Service, *fakeRepo) {
 		t.Fatal(err)
 	}
 	repo := &fakeRepo{cred: &user.Credentials{
-		User:         &user.User{ID: 1, Username: "admin", Enabled: enabled},
+		User:         &user.User{ID: 1, Username: "admin", Enabled: enabled, RoleID: 1},
 		PasswordHash: string(hash),
 	}}
 	issuer := token.NewIssuer("test-secret")
@@ -50,6 +73,9 @@ func TestLoginSuccess(t *testing.T) {
 	}
 	if res.User.Username != "admin" {
 		t.Fatalf("用户名不符: %s", res.User.Username)
+	}
+	if len(res.User.Perms) == 0 {
+		t.Fatal("内置管理员应返回全部菜单权限码")
 	}
 	if !repo.touched {
 		t.Fatal("应回写最后登录时间")
