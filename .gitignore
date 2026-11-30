@@ -1,0 +1,20 @@
+# 依赖/构建产物
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+
+# 本地配置（含真实密码/密钥，禁止入库；提交 configs/config.example.yaml 作模板）
+configs/config.yaml
+configs/config.local.yaml

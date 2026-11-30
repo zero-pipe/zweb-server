@@ -1,0 +1,107 @@
+// Package device 设备领域：物理设备、接入绑定，以及协议能力定义。
+package device
+
+// Protocol 接入协议。
+const (
+	ProtocolGB28181 = "gb28181"
+	ProtocolONVIF   = "onvif"
+)
+
+// AccessMode 接入模式。
+const (
+	ModePassive = "passive" // 设备主动注册/推流（国标）
+	ModeActive  = "active"  // 平台主动连接（ONVIF）
+)
+
+// Device 物理设备（稳定信息）。
+type Device struct {
+	ID           int64  `json:"id"`
+	InternalCode string `json:"internalCode"`
+	GBCode       string `json:"gbCode"`
+	Name         string `json:"name"`
+	Manufacturer string `json:"manufacturer"`
+	Model        string `json:"model"`
+	Firmware     string `json:"firmware"`
+	SerialNumber string `json:"serialNumber"`
+	DeviceType   string `json:"deviceType"`
+	Online       bool   `json:"online"`
+	Enabled      bool   `json:"enabled"`
+	Status       string `json:"status"`
+	CreateTime   string `json:"createTime"`
+	UpdateTime   string `json:"updateTime"`
+}
+
+// Binding 设备接入绑定（1:1）。
+type Binding struct {
+	ID         int64  `json:"id"`
+	DeviceID   int64  `json:"deviceId"`
+	Protocol   string `json:"protocol"`
+	Mode       string `json:"mode"`
+	ExternalID string `json:"externalId"`
+	Endpoint   string `json:"endpoint"`
+	// ConfigJSON 协议凭据/参数（JSON 字符串）。对外不直接暴露明文，由服务层按需脱敏。
+	ConfigJSON string `json:"-"`
+	Status     string `json:"status"`
+	LastSeen   int64  `json:"lastSeen"`
+}
+
+// DeviceExt 设备扩展（易变）。
+type DeviceExt struct {
+	Longitude   *float64 `json:"longitude"`
+	Latitude    *float64 `json:"latitude"`
+	Address     string   `json:"address"`
+	GeoCoordSys string   `json:"geoCoordSys"`
+	Remark      string   `json:"remark"`
+	Tags        string   `json:"tags"`
+}
+
+// Summary 设备列表项。
+type Summary struct {
+	Device       *Device  `json:"device"`
+	Binding      *Binding `json:"binding"`
+	ChannelCount int      `json:"channelCount"`
+}
+
+// Detail 设备详情。
+type Detail struct {
+	Device  *Device    `json:"device"`
+	Ext     *DeviceExt `json:"ext"`
+	Binding *Binding   `json:"binding"`
+}
+
+// Patch 设备可编辑字段（nil 表示不改）。
+type Patch struct {
+	Name         *string  `json:"name"`
+	Manufacturer *string  `json:"manufacturer"`
+	Model        *string  `json:"model"`
+	SerialNumber *string  `json:"serialNumber"`
+	DeviceType   *string  `json:"deviceType"`
+	Enabled      *bool    `json:"enabled"`
+	Longitude    *float64 `json:"longitude"`
+	Latitude     *float64 `json:"latitude"`
+	Address      *string  `json:"address"`
+	Remark       *string  `json:"remark"`
+}
+
+// Repository 设备仓储（application 只依赖此接口）。
+type Repository interface {
+	CreateDevice(d *Device) error
+	UpdateDevice(d *Device) error
+	GetDevice(id int64) (*Device, error)
+	GetDeviceByGBCode(gbCode string) (*Device, error)
+	GetDeviceByInternalCode(code string) (*Device, error)
+	ListDevices(page, count int, query, protocol string) ([]*Summary, int64, error)
+	SetOnline(id int64, online bool, status string) error
+	DeleteDevice(id int64) error
+
+	UpsertBinding(b *Binding) error
+	GetBindingByDevice(deviceID int64) (*Binding, error)
+	GetBindingByExternal(protocol, externalID string) (*Binding, error)
+	TouchLastSeen(deviceID int64, ts int64) error
+
+	GetDeviceExt(deviceID int64) (*DeviceExt, error)
+	UpsertDeviceExt(deviceID int64, ext *DeviceExt) error
+
+	// CountChannels 某设备通道数（列表展示用）。
+	CountChannels(deviceID int64) (int, error)
+}

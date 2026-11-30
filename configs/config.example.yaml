@@ -1,0 +1,15 @@
+server:
+  port: 18091
+  mode: debug
+
+mysql:
+  host: 127.0.0.1
+  port: 3306
+  user: root
+  password: "CHANGE_ME"
+  database: zws_base
+  charset: utf8mb4
+
+jwt:
+  secret: "change-me-in-production"
+  expire_hours: 24

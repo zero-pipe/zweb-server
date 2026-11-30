@@ -1,0 +1,313 @@
+package persistence
+
+import (
+	"errors"
+
+	"gorm.io/gorm"
+
+	"zweb-server/internal/domain/device"
+	"zweb-server/internal/infrastructure/persistence/model"
+)
+
+// DeviceRepository zws_device / zws_access_binding / zws_device_ext 的 GORM 实现。
+type DeviceRepository struct {
+	db *gorm.DB
+}
+
+func NewDeviceRepository(db *gorm.DB) *DeviceRepository { return &DeviceRepository{db: db} }
+
+func toDevice(m *model.Device) *device.Device {
+	d := &device.Device{
+		ID:           m.ID,
+		InternalCode: m.InternalCode,
+		Name:         m.Name,
+		Manufacturer: m.Manufacturer,
+		Model:        m.Model,
+		Firmware:     m.Firmware,
+		SerialNumber: m.SerialNumber,
+		DeviceType:   m.DeviceType,
+		Online:       m.Online,
+		Enabled:      m.Enabled,
+		Status:       m.Status,
+		CreateTime:   m.CreateTime,
+		UpdateTime:   m.UpdateTime,
+	}
+	if m.GBCode != nil {
+		d.GBCode = *m.GBCode
+	}
+	return d
+}
+
+func strPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func (r *DeviceRepository) CreateDevice(d *device.Device) error {
+	m := &model.Device{
+		InternalCode: d.InternalCode,
+		GBCode:       strPtr(d.GBCode),
+		Name:         d.Name,
+		Manufacturer: d.Manufacturer,
+		Model:        d.Model,
+		Firmware:     d.Firmware,
+		SerialNumber: d.SerialNumber,
+		DeviceType:   d.DeviceType,
+		Online:       d.Online,
+		Enabled:      d.Enabled,
+		Status:       d.Status,
+		CreateTime:   d.CreateTime,
+		UpdateTime:   d.UpdateTime,
+	}
+	if err := r.db.Create(m).Error; err != nil {
+		return err
+	}
+	d.ID = m.ID
+	return nil
+}
+
+func (r *DeviceRepository) UpdateDevice(d *device.Device) error {
+	return r.db.Model(&model.Device{}).Where("id = ?", d.ID).Updates(map[string]any{
+		"gb_code":       strPtr(d.GBCode),
+		"name":          d.Name,
+		"manufacturer":  d.Manufacturer,
+		"model":         d.Model,
+		"firmware":      d.Firmware,
+		"serial_number": d.SerialNumber,
+		"device_type":   d.DeviceType,
+		"enabled":       d.Enabled,
+		"update_time":   d.UpdateTime,
+	}).Error
+}
+
+func (r *DeviceRepository) GetDevice(id int64) (*device.Device, error) {
+	var m model.Device
+	err := r.db.First(&m, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDevice(&m), nil
+}
+
+func (r *DeviceRepository) GetDeviceByGBCode(gbCode string) (*device.Device, error) {
+	if gbCode == "" {
+		return nil, nil
+	}
+	var m model.Device
+	err := r.db.Where("gb_code = ?", gbCode).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDevice(&m), nil
+}
+
+func (r *DeviceRepository) GetDeviceByInternalCode(code string) (*device.Device, error) {
+	var m model.Device
+	err := r.db.Where("internal_code = ?", code).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDevice(&m), nil
+}
+
+func (r *DeviceRepository) ListDevices(page, count int, query, protocol string) ([]*device.Summary, int64, error) {
+	q := r.db.Table("zws_device AS d")
+	if query != "" {
+		q = q.Where("d.name LIKE ? OR d.gb_code LIKE ? OR d.internal_code LIKE ?", "%"+query+"%", "%"+query+"%", "%"+query+"%")
+	}
+	if protocol != "" {
+		q = q.Joins("JOIN zws_access_binding AS b ON b.device_id = d.id").Where("b.protocol = ?", protocol)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var ds []model.Device
+	offset := (page - 1) * count
+	if err := q.Order("d.id DESC").Offset(offset).Limit(count).Find(&ds).Error; err != nil {
+		return nil, 0, err
+	}
+	out := make([]*device.Summary, 0, len(ds))
+	for i := range ds {
+		d := toDevice(&ds[i])
+		sum := &device.Summary{Device: d}
+		if b, err := r.GetBindingByDevice(d.ID); err == nil && b != nil {
+			sum.Binding = b
+		}
+		if n, err := r.CountChannels(d.ID); err == nil {
+			sum.ChannelCount = n
+		}
+		out = append(out, sum)
+	}
+	return out, total, nil
+}
+
+func (r *DeviceRepository) SetOnline(id int64, online bool, status string) error {
+	return r.db.Model(&model.Device{}).Where("id = ?", id).Updates(map[string]any{
+		"online": online,
+		"status": status,
+	}).Error
+}
+
+func (r *DeviceRepository) DeleteDevice(id int64) error {
+	return r.db.Delete(&model.Device{}, id).Error
+}
+
+// --- 绑定 ---
+
+func toBinding(m *model.AccessBinding) *device.Binding {
+	b := &device.Binding{
+		ID:         m.ID,
+		DeviceID:   m.DeviceID,
+		Protocol:   m.Protocol,
+		Mode:       m.Mode,
+		ExternalID: m.ExternalID,
+		Status:     m.Status,
+		LastSeen:   m.LastSeen,
+	}
+	if m.Endpoint != nil {
+		b.Endpoint = *m.Endpoint
+	}
+	if m.ConfigJSON != nil {
+		b.ConfigJSON = *m.ConfigJSON
+	}
+	return b
+}
+
+func (r *DeviceRepository) UpsertBinding(b *device.Binding) error {
+	m := &model.AccessBinding{
+		DeviceID:   b.DeviceID,
+		Protocol:   b.Protocol,
+		Mode:       b.Mode,
+		ExternalID: b.ExternalID,
+		Endpoint:   strPtr(b.Endpoint),
+		ConfigJSON: strPtr(b.ConfigJSON),
+		Status:     b.Status,
+		LastSeen:   b.LastSeen,
+	}
+	var existing model.AccessBinding
+	err := r.db.Where("device_id = ?", b.DeviceID).First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := r.db.Create(m).Error; err != nil {
+			return err
+		}
+		b.ID = m.ID
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m.ID = existing.ID
+	return r.db.Model(&model.AccessBinding{}).Where("id = ?", existing.ID).Updates(map[string]any{
+		"protocol":    m.Protocol,
+		"mode":        m.Mode,
+		"external_id": m.ExternalID,
+		"endpoint":    m.Endpoint,
+		"config_json": m.ConfigJSON,
+		"status":      m.Status,
+	}).Error
+}
+
+func (r *DeviceRepository) GetBindingByDevice(deviceID int64) (*device.Binding, error) {
+	var m model.AccessBinding
+	err := r.db.Where("device_id = ?", deviceID).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toBinding(&m), nil
+}
+
+func (r *DeviceRepository) GetBindingByExternal(protocol, externalID string) (*device.Binding, error) {
+	var m model.AccessBinding
+	err := r.db.Where("protocol = ? AND external_id = ?", protocol, externalID).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toBinding(&m), nil
+}
+
+func (r *DeviceRepository) TouchLastSeen(deviceID int64, ts int64) error {
+	return r.db.Model(&model.AccessBinding{}).Where("device_id = ?", deviceID).Update("last_seen", ts).Error
+}
+
+// --- 扩展 ---
+
+func (r *DeviceRepository) GetDeviceExt(deviceID int64) (*device.DeviceExt, error) {
+	var m model.DeviceExt
+	err := r.db.Where("device_id = ?", deviceID).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ext := &device.DeviceExt{
+		Longitude: m.Longitude,
+		Latitude:  m.Latitude,
+	}
+	if m.Address != nil {
+		ext.Address = *m.Address
+	}
+	if m.GeoCoordSys != nil {
+		ext.GeoCoordSys = *m.GeoCoordSys
+	}
+	if m.Remark != nil {
+		ext.Remark = *m.Remark
+	}
+	if m.Tags != nil {
+		ext.Tags = *m.Tags
+	}
+	return ext, nil
+}
+
+func (r *DeviceRepository) UpsertDeviceExt(deviceID int64, ext *device.DeviceExt) error {
+	m := &model.DeviceExt{
+		DeviceID:    deviceID,
+		Longitude:   ext.Longitude,
+		Latitude:    ext.Latitude,
+		Address:     strPtr(ext.Address),
+		GeoCoordSys: strPtr(ext.GeoCoordSys),
+		Remark:      strPtr(ext.Remark),
+		Tags:        strPtr(ext.Tags),
+	}
+	var existing model.DeviceExt
+	err := r.db.Where("device_id = ?", deviceID).First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return r.db.Create(m).Error
+	}
+	if err != nil {
+		return err
+	}
+	m.ID = existing.ID
+	return r.db.Model(&model.DeviceExt{}).Where("id = ?", existing.ID).Updates(map[string]any{
+		"longitude":     m.Longitude,
+		"latitude":      m.Latitude,
+		"address":       m.Address,
+		"geo_coord_sys": m.GeoCoordSys,
+		"remark":        m.Remark,
+		"tags":          m.Tags,
+	}).Error
+}
+
+func (r *DeviceRepository) CountChannels(deviceID int64) (int, error) {
+	var n int64
+	err := r.db.Model(&model.Channel{}).Where("device_id = ?", deviceID).Count(&n).Error
+	return int(n), err
+}

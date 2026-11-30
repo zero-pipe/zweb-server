@@ -1,0 +1,71 @@
+# CLAUDE.md — zweb-server 工程契约
+
+> AI / 开发者进入本仓库的第一道闸门。任何改动前先读本文件。
+> 本仓库是 zero-web-server 的**从零重写**，目标：契约先行、边界清晰、每个功能可独立验收。
+
+## 0. 这个项目在做什么
+
+设备接入物联中台：设备 → 通道（多） → 码流 + 能力集合，叠加目录、事件、媒体、存储、路线等业务。
+**先把数据模型 / 页面展示契约定好，再写业务。**
+
+## 1. 唯一事实源（SSOT）——顺序不可乱
+
+改结构必须**同一次改动里同步三处**：
+
+1. `docs/数据模型ER.md`（设计权威，先改）
+2. `sql/init_zws_mysql.sql`（全量 DDL，唯一建库脚本）
+3. `internal/infrastructure/persistence/model/entity.go`（GORM 模型）
+
+禁止业务代码 `CREATE/ALTER TABLE`；禁止新增"只存在于 AutoMigrate 却没进 DDL"的表。
+
+## 2. 业务切片（新表/新功能必须归入其一）
+
+| 切片 | 表 | 页面/接口 |
+|---|---|---|
+| A 物模型与接入 | device / access_binding / channel / *_ext / stream_profile | /devices、/assets、通道列表 |
+| B 能力体系 | protocol_operation（静态矩阵）+ capability | 通道"能力集" |
+| C 目录与归属 | region / group / catalog | 区划、分组 |
+| D 事件与报警 | event_type / event / alarm / event_source / event_subscription | /events、/alarm |
+| E 媒体与存储 | media_server / storage_node / record_plan(+item,+channel) / cloud_record / stream_proxy / stream_push | /mediaServer、/recordPlan、/cloudRecord |
+| F 业务叠加 | route / route_point 等 | /map、路线管理 |
+| G 用户与配置 | user / role / api_key / access_token / gb_sip_config / object_store_config / mqtt_config / audit_log / dict | /user、/role、/dict、/infra、/gbConfig |
+
+本期已落地：**G 的 `zws_user`（登录）** + **A 物模型与接入 + B 能力体系 + G 国标 SIP 配置**（设备接入第 1 批地基）。接入协议只做 gb28181 / onvif；能力只做 预览/云台/事件订阅（不做预置位/录像查询/回放）。每完成一批、验收并提交后，再进入下一批。
+
+**第三方协议库**：`3rdpart/gb28181-go`（独立 module，go.mod 用 `replace` 指向本地）、`3rdpart/onvif-go`（本模块内普通包）。业务代码通过 `internal/application/channeldrv` 的 `Driver` 接口调用，不直接依赖其内部实现细节。
+
+## 3. 硬约束（不变量 invariants）
+
+- 表前缀统一 `zws_`。
+- 时间字段沿用 `VARCHAR(50)`（`2006-01-02 15:04:05`），不私自改 DATETIME。
+- 归属唯一事实源、能力两层、录像计划关联表等不变量在对应切片落地时，按 `docs/数据模型ER.md` 对该切片的定义执行；旧工程里的"目录归属查 JSON / 录像计划双写 / group 靠 code 位"等旧模式**不要复制**。
+- 能力/事件/协议标识只能用常量（落地相应切片时建立 `internal/capability/names.go` 等），禁止业务代码硬编码字符串。
+
+## 4. 分层契约（application 层依赖白名单）
+
+`internal/application/*` 的 import **只允许**：`domain/*`（含 domain/port/dto）+ `capability` + `gbsip` + `config`。
+不得 import `infrastructure/*`、`interfaces/*`。持久化经 domain 定义的 Repository 接口注入。
+（token 签发经 application 定义的 `TokenIssuer` 接口由 infrastructure 实现。）
+
+## 5. 页面展示与前端契约
+
+- 前端视觉/布局/菜单/登录的唯一权威：`docs/前端规范.md`（设计令牌在 `frontend/src/styles/variables.scss`，菜单在 `frontend/src/layout/menu.js`）。新页面必须按规范产出，禁止临时造色/造布局。
+- 每个业务页展示哪些字段、筛什么、依赖哪些能力，落地时在 `docs/页面业务矩阵.md` 登记后再写前后端。前端禁止临时拼后端不存在的字段。
+- 新增页面：在 `layout/menu.js` 加二级菜单项 + 在 `router/index.js` 的 `implemented` 映射挂组件（路由自动生成）。
+
+## 6. 提交与流程
+
+- 提交只用 `OldChen` 账号，**不加 AI 签名**，**不 push**（除非用户明确要求）。
+- 改表/迁移后必须能 `make verify-local` 与 `go build ./...`。
+- 一个功能 = 一次可验收的完整闭环，验收并提交后再开下一个。
+
+## 7. 常用命令
+
+```bash
+go build ./...                 # 编译
+go vet ./...                   # 静态检查
+go test ./...                  # 单测
+make verify-local              # 本地构建校验（GOPROXY=https://goproxy.cn）
+mysql < sql/init_zws_mysql.sql # 空库重建（开发期）
+cd frontend && npm run dev     # 前端开发（Vite，端口 18092，代理 /api → 18091）
+```
