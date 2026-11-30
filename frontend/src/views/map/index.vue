@@ -66,6 +66,7 @@ import CircleStyle from 'ol/style/Circle'
 import Stroke from 'ol/style/Stroke'
 import Fill from 'ol/style/Fill'
 import { fromLonLat, toLonLat } from 'ol/proj'
+import 'ol/ol.css'
 import { listDeviceLocations, listDeviceChannels } from '@/api/device'
 import { getMapConfig, saveMapConfig } from '@/api/map'
 import PlayerDialog from '@/components/player/PlayerDialog.vue'
@@ -284,16 +285,8 @@ export default {
 }
 .map-canvas { width: 100%; height: 100%; }
 
-/* OpenLayers 缩放控件默认钉在左上，会与搜索工具条重叠；强制移到右下（避开左下图层例、右下版权） */
-.map-container ::v-deep .ol-zoom {
-  top: auto;
-  left: auto;
-  right: 12px;
-  bottom: 40px;
-}
-
 .map-toolbar {
-  position: absolute; left: 16px; top: 16px; z-index: 10;
+  position: absolute; right: 16px; top: 16px; z-index: 10;
   display: flex; align-items: center; gap: $space2;
   padding: 8px 12px;
   background: rgba(255, 255, 255, 0.95);
@@ -320,7 +313,7 @@ export default {
 }
 
 .map-card {
-  position: absolute; right: 16px; top: 16px; z-index: 10;
+  position: absolute; right: 16px; bottom: 16px; z-index: 10;
   width: 260px;
   padding: 12px 14px;
   background: $surface;
