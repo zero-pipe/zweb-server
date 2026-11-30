@@ -110,6 +110,9 @@ type Repository interface {
 	TouchLastSeen(deviceID int64, ts int64) error
 	// SetBindingState 更新接入绑定的地址/状态/最近心跳（注册/离线时用）。
 	SetBindingState(deviceID int64, endpoint, status string, lastSeen int64) error
+	// MarkStaleOffline 将某协议下 online=1 但 last_seen 早于 cutoffMs 的设备置为离线，
+	// 返回受影响行数（离线巡检用，纯 DB 判定，不依赖 Redis）。
+	MarkStaleOffline(protocol string, cutoffMs int64) (int64, error)
 
 	GetDeviceExt(deviceID int64) (*DeviceExt, error)
 	UpsertDeviceExt(deviceID int64, ext *DeviceExt) error

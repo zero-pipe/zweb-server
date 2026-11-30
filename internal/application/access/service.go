@@ -77,6 +77,8 @@ func (s *Service) OnRegister(deviceID, ip string, port int, transport string, ex
 	_ = s.devices.SetOnline(d.ID, true, device.StatusOn)
 	_ = s.devices.SetBindingState(d.ID, fmt.Sprintf("%s:%d", ip, port), device.StatusOn, now.UnixMilli())
 	s.autoSubscribe(d)
+	// 注册成功后异步拉一次目录，通道自动落库（真机接入首屏即有通道）。
+	go s.autoSyncCatalog(d)
 	return nil
 }
 
@@ -95,8 +97,14 @@ func (s *Service) OnKeepalive(deviceID, ip string, port int) error {
 	if err != nil || d == nil {
 		return err
 	}
+	wasOffline := !d.Online
 	_ = s.devices.SetOnline(d.ID, true, device.StatusOn)
 	_ = s.devices.TouchLastSeen(d.ID, s.now().UnixMilli())
+	// 离线恢复时补订阅 + 补目录，避免长时间离线后通道列表为空。
+	if wasOffline {
+		s.autoSubscribe(d)
+		go s.autoSyncCatalog(d)
+	}
 	return nil
 }
 
@@ -374,6 +382,31 @@ func (s *Service) gbBinding(deviceID int64) (*device.Binding, error) {
 		return nil, ErrNotGBDevice
 	}
 	return b, nil
+}
+
+// SwitchOfflineWindow 默认离线判定窗口：心跳周期(默认 60s)×3。设备连续错过该窗口即置离线。
+const SwitchOfflineWindow = 180 * time.Second
+
+// SweepOffline 离线巡检：将 GB28181 下 last_seen 早于 window 的在线设备置离线，返回置离线台数。
+// 纯 DB 判定（复用 binding.last_seen），无需 Redis。
+func (s *Service) SweepOffline(window time.Duration) (int64, error) {
+	if window <= 0 {
+		window = SwitchOfflineWindow
+	}
+	cutoff := s.now().Add(-window).UnixMilli()
+	return s.devices.MarkStaleOffline(device.ProtocolGB28181, cutoff)
+}
+
+// autoSyncCatalog 主动向设备发起一次目录查询（GB 目录同步落通道）。
+func (s *Service) autoSyncCatalog(d *device.Device) {
+	if s.sip == nil {
+		return
+	}
+	b, err := s.devices.GetBindingByDevice(d.ID)
+	if err != nil || b == nil || b.Protocol != device.ProtocolGB28181 {
+		return
+	}
+	_ = s.sip.SendCatalogQuery(b.ExternalID)
 }
 
 func (s *Service) autoSubscribe(d *device.Device) {

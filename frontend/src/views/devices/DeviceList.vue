@@ -61,7 +61,6 @@
           </template>
         </el-table-column>
         <el-table-column prop="channelCount" label="通道数" width="80" align="center" />
-        <el-table-column prop="updateTime" label="更新时间" width="170" />
         <el-table-column label="最近心跳" width="170">
           <template v-slot:default="{ row }">{{ formatMs(row.lastSeen) }}</template>
         </el-table-column>
@@ -206,7 +205,6 @@ export default {
               online: !!d.online,
               enabled: !!d.enabled,
               status: d.status,
-              updateTime: d.updateTime,
               lastSeen: b && b.lastSeen ? b.lastSeen : 0,
               protocol: b && b.protocol,
               addressText: this.addressText(d, b),

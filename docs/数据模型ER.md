@@ -21,7 +21,7 @@
 | A 物模型与接入 | **本期实现（第 1 批）** | `zws_device`、`zws_access_binding`、`zws_channel`、`zws_device_ext`、`zws_channel_ext`、`zws_stream_profile` |
 | B 能力体系 | **本期实现（第 1 批）** | `zws_protocol_operation`、`zws_capability` |
 | C 目录与归属 | 待实现 | （后续登记） |
-| D 事件与报警 | **规划（批次 3/4 落地）** | `zws_event_type`、`zws_event`、`zws_alarm`、`zws_event_source`、`zws_event_subscription` |
+| D 事件与报警 | **表已建（批次 3 起写入）** | `zws_event_type`、`zws_event`、`zws_alarm`、`zws_event_source`、`zws_event_subscription` |
 | E 媒体与存储 | 预览需媒体节点（批次 5） | `zws_media_server`（后续建表） |
 | F 业务叠加 | 待实现 | （后续登记） |
 
@@ -86,9 +86,9 @@
   - `manufacturer`：海康/大华/宇视/华为/其他
 - 第 2 批只需**只读**接口 `GET /api/v1/dict/items?type=&enabled=` 供下拉；字典页 `/dict` 的增删改后续实现。
 
-### 2.6 D 切片：事件与报警（规划，批次 3/4 落地）
+### 2.6 D 切片：事件与报警（表已建，批次 3 起写入）
 
-> 本节是**设计契约**：批次 3/4 接入真机时，按此定义**同一次改动**同步 `sql/init_zws_mysql.sql` 与 GORM 模型（SSOT 三处一致）。现在只有文档，不建表、不写模型。
+> `sql/init_zws_mysql.sql` 与 GORM 模型（`model/event.go`）已按本节定义建表；批次 3 起由 GB28181 报警/位置回调写入 `zws_event/zws_alarm`，订阅状态写 `zws_event_subscription`。ONVIF 事件在批次 4 接入。
 > 事件时间用 `BIGINT` 毫秒（unix ms，与 `zws_access_binding.last_seen` 一致）；记录时间沿用 `VARCHAR(50)`。
 
 **`zws_event_type` 事件类型（静态注册表 + 种子）**

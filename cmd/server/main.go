@@ -84,6 +84,20 @@ func main() {
 		}()
 		log.Printf("GB28181 SIP 已启动: %s (ID=%s)", sipMgr.LocalIP(), sipMgr.Config().ID)
 	}
+
+	// 离线巡检：GB28181 设备 last_seen 超出窗口即置离线（纯 DB 判定，无需 Redis）。
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if n, err := accessSvc.SweepOffline(accessapp.SwitchOfflineWindow); err != nil {
+				log.Printf("离线巡检失败: %v", err)
+			} else if n > 0 {
+				log.Printf("离线巡检：%d 台设备心跳超时置离线", n)
+			}
+		}
+	}()
+
 	eventSvc := eventapp.NewService(eventRepo)
 
 	deviceHandler := handler.NewDeviceHandler(deviceapp.NewService(deviceRepo))

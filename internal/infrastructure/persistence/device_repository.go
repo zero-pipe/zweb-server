@@ -255,6 +255,18 @@ func (r *DeviceRepository) TouchLastSeen(deviceID int64, ts int64) error {
 	return r.db.Model(&model.AccessBinding{}).Where("device_id = ?", deviceID).Update("last_seen", ts).Error
 }
 
+// MarkStaleOffline 将某协议下 online=1 但 last_seen 早于 cutoffMs 的设备置离线。
+// last_seen>0 兜底：从未上报过心跳的设备（在线标记异常）不会被误判，交由注册/心跳纠正。
+func (r *DeviceRepository) MarkStaleOffline(protocol string, cutoffMs int64) (int64, error) {
+	res := r.db.Exec(
+		`UPDATE zws_device d JOIN zws_access_binding b ON b.device_id = d.id
+		 SET d.online = 0, d.status = ?
+		 WHERE d.online = 1 AND b.protocol = ? AND b.last_seen > 0 AND b.last_seen < ?`,
+		device.StatusOff, protocol, cutoffMs,
+	)
+	return res.RowsAffected, res.Error
+}
+
 // SetBindingState 更新绑定地址/状态/最近心跳。
 func (r *DeviceRepository) SetBindingState(deviceID int64, endpoint, status string, lastSeen int64) error {
 	updates := map[string]any{"status": status, "last_seen": lastSeen}
