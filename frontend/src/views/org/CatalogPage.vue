@@ -115,8 +115,32 @@
     <!-- 节点新增/编辑 -->
     <el-dialog :title="nodeDialog.title" :visible.sync="nodeDialog.visible" width="420px" append-to-body>
       <el-form :model="nodeDialog.form" label-width="80px" size="small">
+        <!-- 区划：新建时按国标层级选下级编码，自动拼出 2/4/6 位区划码或 6+2 位基层单位码 -->
+        <el-form-item v-if="isRegion && nodeDialog.mode === 'create' && regionCompose.mode !== 'manual'" :label="composeLabel">
+          <el-select
+            v-if="regionCompose.mode === 'unit'"
+            v-model="regionCompose.pick"
+            filterable
+            placeholder="选择基层接入单位编码（01–99）"
+            style="width: 100%"
+            @change="onUnitPick"
+          >
+            <el-option v-for="u in unitCodes" :key="u" :label="u" :value="u" />
+          </el-select>
+          <el-select
+            v-else
+            v-model="regionCompose.pick"
+            filterable
+            clearable
+            placeholder="按编码升序，选择下级区划"
+            style="width: 100%"
+            @change="onCivilPick"
+          >
+            <el-option v-for="o in regionCompose.options" :key="o.code" :label="o.code + '　' + o.name" :value="o.code" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="isRegion ? '区划编码' : '国标节点编码'" :required="isRegion">
-          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '区划码，如 110101' : '20 位数字，留空自动生成'" />
+          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '由上方选择自动填入，或手动输入' : '20 位数字，留空自动生成'" />
         </el-form-item>
         <el-form-item label="名称" required>
           <el-input v-model="nodeDialog.form.name" maxlength="64" />
@@ -224,6 +248,8 @@ export default {
       manufacturerMap: {},
       deviceTypeMap: {},
       nodeDialog: { visible: false, title: '', saving: false, mode: 'create', form: { code: '', name: '', sort: 0, parentId: null } },
+      regionCompose: { mode: 'manual', pick: '', parentCode: '', options: [] },
+      unitCodes: Array.from({ length: 99 }, (_, i) => String(i + 1).padStart(2, '0')),
       build: { visible: false, loading: false, prov: '', city: '', dist: '', provs: [], cities: [], dists: [] },
       mapping: { visible: false, loading: false, saving: false, list: [], form: { regionCode: '', gbCode: '' } },
       picker: { visible: false }
@@ -231,7 +257,10 @@ export default {
   },
   computed: {
     isRegion() { return this.kind === 'region' },
-    title() { return this.isRegion ? '行政区划' : '业务分组' }
+    title() { return this.isRegion ? '行政区划' : '业务分组' },
+    composeLabel() {
+      return { province: '省级区划', city: '市级区划', district: '区/县', unit: '基层单位' }[this.regionCompose.mode] || ''
+    }
   },
   mounted() {
     getDictMap('manufacturer').then((m) => { this.manufacturerMap = m || {} })
@@ -295,6 +324,43 @@ export default {
         mode: 'create',
         form: { code: '', name: '', sort: 0, parentId: parent ? parent.id : null }
       }
+      this.setupRegionCompose(parent)
+    },
+    // 按上级编码长度决定「下一步选哪一级」：根→省、2位→市、4位→区县、6位→基层单位。
+    setupRegionCompose(parent) {
+      this.regionCompose = { mode: 'manual', pick: '', parentCode: '', options: [] }
+      if (!this.isRegion) return
+      const pcode = (parent && parent.code ? String(parent.code) : '').trim()
+      let mode = 'manual'
+      if (!parent) {
+        mode = 'province'
+      } else if (pcode.length === 2) {
+        mode = 'city'
+      } else if (pcode.length === 4) {
+        mode = 'district'
+      } else if (pcode.length === 6) {
+        mode = 'unit'
+      }
+      this.regionCompose.mode = mode
+      this.regionCompose.parentCode = pcode
+      if (mode === 'province' || mode === 'city' || mode === 'district') {
+        this.loadCivilOptions(parent ? pcode : '')
+      }
+    },
+    loadCivilOptions(parentCode) {
+      civilChildren(parentCode)
+        .then((data) => { this.regionCompose.options = (data && data.list) || [] })
+        .catch(() => { this.regionCompose.options = [] })
+    },
+    // 选中上级区划：编码=该区划码，名称自动带出（可改）。
+    onCivilPick(code) {
+      const item = (this.regionCompose.options || []).find((o) => o.code === code)
+      if (code) this.nodeDialog.form.code = code
+      if (item && item.name) this.nodeDialog.form.name = item.name
+    },
+    // 选中基层单位 2 位序号：编码=上级 6 位区划码 + 序号（如 34020301），名称需自行填写。
+    onUnitPick(unit) {
+      if (unit) this.nodeDialog.form.code = (this.regionCompose.parentCode || '') + unit
     },
     openEdit(node) {
       if (!node) return

@@ -354,6 +354,7 @@ func (s *Service) DeleteMapping(regionID int64) error {
 
 // ---------------- 辅助 ----------------
 
+// validateNode 区划节点：名称与区划编码均必填（编码由前端按国标层级选/拼，不由后端生成）。
 func (s *Service) validateNode(in NodeInput) (code, name string, err error) {
 	code = strings.TrimSpace(in.Code)
 	name = strings.TrimSpace(in.Name)
