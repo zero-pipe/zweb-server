@@ -31,7 +31,7 @@
           >
             <span slot-scope="{ data }" class="tree-node">
               <span class="node-name">{{ data.name }}</span>
-              <span class="node-code">{{ data.code }}</span>
+              <span v-if="isRegion" class="node-code">{{ data.code }}</span>
               <span v-if="data.deviceCount" class="node-count">{{ data.deviceCount }}</span>
             </span>
           </el-tree>
@@ -115,8 +115,8 @@
     <!-- 节点新增/编辑 -->
     <el-dialog :title="nodeDialog.title" :visible.sync="nodeDialog.visible" width="420px" append-to-body>
       <el-form :model="nodeDialog.form" label-width="80px" size="small">
-        <el-form-item label="编码" required>
-          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '区划码，如 110101' : '分组码'" />
+        <el-form-item :label="isRegion ? '区划编码' : '国标节点编码'" :required="isRegion">
+          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '区划码，如 110101' : '20 位数字，留空自动生成'" />
         </el-form-item>
         <el-form-item label="名称" required>
           <el-input v-model="nodeDialog.form.name" maxlength="64" />
@@ -304,10 +304,15 @@ export default {
     },
     submitNode() {
       const f = this.nodeDialog.form
-      if (!(f.code || '').trim()) { this.$message.warning('请输入编码'); return }
+      const code = (f.code || '').trim()
       if (!(f.name || '').trim()) { this.$message.warning('请输入名称'); return }
+      if (this.isRegion) {
+        if (!code) { this.$message.warning('请输入区划编码'); return }
+      } else if (code && !/^\d{20}$/.test(code)) {
+        this.$message.warning('国标节点编码必须为 20 位数字（留空自动生成）'); return
+      }
       this.nodeDialog.saving = true
-      const payload = { parentId: f.parentId, code: f.code.trim(), name: f.name.trim(), sort: Number(f.sort) || 0 }
+      const payload = { parentId: f.parentId, code, name: f.name.trim(), sort: Number(f.sort) || 0 }
       const req = this.nodeDialog.mode === 'create'
         ? createNode(this.kind, payload)
         : updateNode(this.kind, f.id, payload)

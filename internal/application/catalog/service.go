@@ -169,17 +169,16 @@ func (s *Service) GroupChildren(parentID *int64) ([]*domcatalog.Node, error) {
 	return s.repo.ListGroupNodesByParent(parentID)
 }
 
+// CreateGroup 新建业务分组节点。编码即「20 位国标节点码」：选填，留空自动生成。
+// （级联时该编码作为 GB 目录 215/216 节点的 DeviceID。）
 func (s *Service) CreateGroup(in NodeInput) (*domcatalog.Group, error) {
-	code, name, err := s.validateNode(in)
+	name, err := s.validateName(in)
 	if err != nil {
 		return nil, err
 	}
-	exist, err := s.repo.GetGroupByCode(code)
+	code, err := s.resolveNewGroupCode(in.Code)
 	if err != nil {
 		return nil, err
-	}
-	if exist != nil {
-		return nil, ErrCodeExists
 	}
 	if in.ParentID != nil {
 		p, err := s.repo.GetGroup(*in.ParentID)
@@ -209,18 +208,25 @@ func (s *Service) UpdateGroup(id int64, in NodeInput) (*domcatalog.Group, error)
 	if g == nil {
 		return nil, ErrGroupNotFound
 	}
-	code, name, err := s.validateNode(in)
+	name, err := s.validateName(in)
 	if err != nil {
 		return nil, err
 	}
-	exist, err := s.repo.GetGroupByCode(code)
-	if err != nil {
-		return nil, err
+	// 编码留空表示不修改（保留原国标节点码）。
+	code := strings.TrimSpace(in.Code)
+	if code != "" {
+		if err := validateGroupCode(code); err != nil {
+			return nil, err
+		}
+		exist, err := s.repo.GetGroupByCode(code)
+		if err != nil {
+			return nil, err
+		}
+		if exist != nil && exist.ID != id {
+			return nil, ErrCodeExists
+		}
+		g.Code = code
 	}
-	if exist != nil && exist.ID != id {
-		return nil, ErrCodeExists
-	}
-	g.Code = code
 	g.Name = name
 	g.Sort = in.Sort
 	g.UpdateTime = s.now().Format(timeLayout)
@@ -361,6 +367,58 @@ func (s *Service) validateNode(in NodeInput) (code, name string, err error) {
 		return "", "", errors.New("编码不能超过 20 个字符")
 	}
 	return code, name, nil
+}
+
+func (s *Service) validateName(in NodeInput) (string, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return "", ErrNameRequired
+	}
+	return name, nil
+}
+
+// validateGroupCode 业务分组编码即 20 位国标节点码（级联时作为 215/216 节点 DeviceID）。
+func validateGroupCode(code string) error {
+	if len(code) != 20 || !isDigits(code) {
+		return errors.New("国标节点编码必须为 20 位数字")
+	}
+	return nil
+}
+
+// resolveNewGroupCode 新建分组编码：留空自动生成 20 位唯一码。
+func (s *Service) resolveNewGroupCode(raw string) (string, error) {
+	code := strings.TrimSpace(raw)
+	if code != "" {
+		if err := validateGroupCode(code); err != nil {
+			return "", err
+		}
+		exist, err := s.repo.GetGroupByCode(code)
+		if err != nil {
+			return "", err
+		}
+		if exist != nil {
+			return "", ErrCodeExists
+		}
+		return code, nil
+	}
+	return s.genGroupCode()
+}
+
+// genGroupCode 生成 20 位国标节点码（前缀 215 + 17 位序列，避开真实国标设备码）。
+func (s *Service) genGroupCode() (string, error) {
+	base := s.now().UnixNano()
+	for i := int64(0); i < 8; i++ {
+		seq := (base + i) % 100000000000000000 // 17 位
+		cand := fmt.Sprintf("215%017d", seq)
+		exist, err := s.repo.GetGroupByCode(cand)
+		if err != nil {
+			return "", err
+		}
+		if exist == nil {
+			return cand, nil
+		}
+	}
+	return "", errors.New("生成分组编码失败，请重试")
 }
 
 func (s *Service) ensureRegion(id int64) error {
