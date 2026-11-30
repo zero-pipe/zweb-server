@@ -137,6 +137,8 @@ type Repository interface {
 	UpsertSubscription(s *Subscription) error
 	GetSubscription(deviceID int64, kind string) (*Subscription, error)
 	ListSubscriptions(deviceID int64) ([]*Subscription, error)
+	// ListRenewDue 返回需续订的订阅：enabled 且 expire_at 落在 (0, nowMs+leadMs]。
+	ListRenewDue(nowMs, leadMs int64) ([]*Subscription, error)
 	TouchSubscriptionNotify(deviceID int64, kind string, ts int64) error
 
 	ListEvents(f Filter) ([]*Event, int64, error)

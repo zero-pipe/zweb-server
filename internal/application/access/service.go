@@ -30,6 +30,7 @@ var (
 // Sender 是 gbsip.Manager 的能力子集（便于测试替换）。
 type Sender interface {
 	SendCatalogQuery(deviceID string) error
+	SendDeviceInfoQuery(deviceID string) error
 	Subscribe(deviceID, kind string, cycleSec, intervalSec int) error
 	Unsubscribe(deviceID, kind string) error
 	SendPTZ(deviceID, channelID, direction string, h, v, z int) error
@@ -79,6 +80,8 @@ func (s *Service) OnRegister(deviceID, ip string, port int, transport string, ex
 	s.autoSubscribe(d)
 	// 注册成功后异步拉一次目录，通道自动落库（真机接入首屏即有通道）。
 	go s.autoSyncCatalog(d)
+	// 厂商/型号缺失时异步补一次设备信息。
+	go s.autoQueryDeviceInfo(d)
 	return nil
 }
 
@@ -135,13 +138,18 @@ func (s *Service) OnCatalog(deviceID string, items []gbsip.CatalogItem, incremen
 			internal = "C" + strings.ToUpper(strconv.FormatInt(now.UnixNano()+int64(i), 36))
 		}
 		online := strings.EqualFold(it.Status, "ON")
+		// 名称：已存在且非空则保留（避免全量同步冲掉用户改名）；首次按目录名为准。
+		name := firstNonEmpty(it.Name, it.GBCode)
+		if existing != nil && strings.TrimSpace(existing.Name) != "" {
+			name = existing.Name
+		}
 		ch := &channel.Channel{
 			DeviceID:     d.ID,
 			InternalCode: internal,
 			GBCode:       it.GBCode,
 			ExternalKey:  it.GBCode,
 			Kind:         channel.KindVideoSensor,
-			Name:         firstNonEmpty(it.Name, it.GBCode),
+			Name:         name,
 			Online:       online,
 			Status:       statusOf(online),
 			CreateTime:   now.Format(timeLayout),
@@ -176,10 +184,11 @@ func (s *Service) OnDeviceInfo(deviceID string, info gbsip.DeviceInfo) error {
 	if info.Name != "" {
 		d.Name = info.Name
 	}
-	if info.Manufacturer != "" {
+	// 厂商/型号：页面手填优先，仅在本地为空时用设备上报值补齐。
+	if strings.TrimSpace(d.Manufacturer) == "" && info.Manufacturer != "" {
 		d.Manufacturer = info.Manufacturer
 	}
-	if info.Model != "" {
+	if strings.TrimSpace(d.Model) == "" && info.Model != "" {
 		d.Model = info.Model
 	}
 	if info.Firmware != "" {
@@ -407,6 +416,65 @@ func (s *Service) autoSyncCatalog(d *device.Device) {
 		return
 	}
 	_ = s.sip.SendCatalogQuery(b.ExternalID)
+}
+
+// autoQueryDeviceInfo 厂商或型号缺失时，向设备查询一次设备信息。
+func (s *Service) autoQueryDeviceInfo(d *device.Device) {
+	if s.sip == nil || d.GBCode == "" {
+		return
+	}
+	if strings.TrimSpace(d.Manufacturer) != "" && strings.TrimSpace(d.Model) != "" {
+		return
+	}
+	_ = s.sip.SendDeviceInfoQuery(d.GBCode)
+}
+
+// RenewSubscriptions 续订临近到期的订阅（后台定时调用）。
+// 在线设备重发 SUBSCRIBE 并顺延 expire_at；离线设备标记暂停、顺延以免空转，
+// 设备重新注册时由 autoSubscribe 恢复。
+func (s *Service) RenewSubscriptions(lead time.Duration) error {
+	if s.sip == nil {
+		return nil
+	}
+	if lead <= 0 {
+		lead = 15 * time.Second
+	}
+	now := s.now()
+	due, err := s.events.ListRenewDue(now.UnixMilli(), lead.Milliseconds())
+	if err != nil {
+		return err
+	}
+	for _, sub := range due {
+		d, err := s.devices.GetDevice(sub.DeviceID)
+		if err != nil || d == nil {
+			continue
+		}
+		b, err := s.devices.GetBindingByDevice(sub.DeviceID)
+		if err != nil || b == nil || b.Protocol != device.ProtocolGB28181 {
+			continue
+		}
+		cycle := sub.CycleSec
+		if cycle <= 0 {
+			cycle = 60
+		}
+		switch {
+		case !d.Online:
+			sub.Status = event.SubStatusError
+			sub.LastError = "设备离线，暂停续订"
+		default:
+			if err := s.sip.Subscribe(b.ExternalID, sub.Kind, cycle, sub.IntervalSec); err != nil {
+				sub.Status = event.SubStatusError
+				sub.LastError = err.Error()
+			} else {
+				sub.Status = event.SubStatusActive
+				sub.LastError = ""
+			}
+		}
+		sub.ExpireAt = now.Add(time.Duration(cycle) * time.Second).UnixMilli()
+		sub.UpdateTime = now.Format(timeLayout)
+		_ = s.events.UpsertSubscription(sub)
+	}
+	return nil
 }
 
 func (s *Service) autoSubscribe(d *device.Device) {

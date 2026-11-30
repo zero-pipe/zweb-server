@@ -180,6 +180,20 @@ func (r *EventRepository) TouchSubscriptionNotify(deviceID int64, kind string, t
 		Update("last_notify", ts).Error
 }
 
+// ListRenewDue 返回 enabled 且 expire_at 落在 (0, nowMs+leadMs] 的订阅（待续订）。
+func (r *EventRepository) ListRenewDue(nowMs, leadMs int64) ([]*event.Subscription, error) {
+	var ms []model.EventSubscription
+	if err := r.db.Where("enabled = ? AND expire_at > 0 AND expire_at <= ?", true, nowMs+leadMs).
+		Find(&ms).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*event.Subscription, 0, len(ms))
+	for i := range ms {
+		out = append(out, toSubscription(&ms[i]))
+	}
+	return out, nil
+}
+
 func (r *EventRepository) ListEvents(f event.Filter) ([]*event.Event, int64, error) {
 	q := r.db.Model(&model.Event{})
 	q = applyEventFilter(q, f)

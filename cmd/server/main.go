@@ -98,6 +98,17 @@ func main() {
 		}
 	}()
 
+	// 订阅续订：周期刷新临近到期的 GB 订阅，避免设备推送中途失效。
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if err := accessSvc.RenewSubscriptions(15 * time.Second); err != nil {
+				log.Printf("订阅续订失败: %v", err)
+			}
+		}
+	}()
+
 	eventSvc := eventapp.NewService(eventRepo)
 
 	deviceHandler := handler.NewDeviceHandler(deviceapp.NewService(deviceRepo))

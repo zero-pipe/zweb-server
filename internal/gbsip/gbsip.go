@@ -330,6 +330,15 @@ func (m *Manager) SendCatalogQuery(deviceID string) error {
 	return m.srv.SendCatalogQuery(p)
 }
 
+// SendDeviceInfoQuery 向设备查询设备信息（厂商/型号/固件等）。
+func (m *Manager) SendDeviceInfoQuery(deviceID string) error {
+	p, err := m.peer(deviceID)
+	if err != nil {
+		return err
+	}
+	return m.srv.SendDeviceInfoQuery(p)
+}
+
 // 订阅种类。
 const (
 	KindCatalog        = "catalog"
