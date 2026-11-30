@@ -5,7 +5,7 @@
         type="info"
         :closable="false"
         show-icon
-        title="配置保存后需重启服务生效；本平台本次不提供国标级联（上级/下级）功能。"
+        title="配置保存后需重启服务生效。"
         class="tip"
       />
       <el-form v-loading="loading" :model="form" label-width="140px" size="small" style="max-width: 720px">
