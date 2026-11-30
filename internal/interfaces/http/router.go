@@ -17,6 +17,7 @@ func NewRouter(
 	dictHandler *handler.DictHandler,
 	accessHandler *handler.AccessHandler,
 	eventHandler *handler.EventHandler,
+	gbConfigHandler *handler.GBConfigHandler,
 	issuer *token.Issuer,
 ) *gin.Engine {
 	r := gin.New()
@@ -67,6 +68,12 @@ func NewRouter(
 			api.GET("/event-types", eventHandler.EventTypes)
 			api.GET("/alarms", eventHandler.ListAlarms)
 			api.PUT("/alarms/:id/disposal", eventHandler.DisposeAlarm)
+
+			gbConfig := api.Group("/gb-config")
+			{
+				gbConfig.GET("", gbConfigHandler.Get)
+				gbConfig.PUT("", gbConfigHandler.Save)
+			}
 		}
 	}
 	return r

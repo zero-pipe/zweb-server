@@ -8,6 +8,7 @@ import Devices from '@/views/devices/index.vue'
 import Events from '@/views/events/index.vue'
 import Alarm from '@/views/alarm/index.vue'
 import Dict from '@/views/dict/index.vue'
+import GBConfig from '@/views/gbConfig/index.vue'
 import { primaryMenus } from '@/layout/menu'
 
 Vue.use(VueRouter)
@@ -17,7 +18,8 @@ const implemented = {
   '/devices': Devices,
   '/events': Events,
   '/alarm': Alarm,
-  '/dict': Dict
+  '/dict': Dict,
+  '/gbConfig': GBConfig
 }
 
 // 由菜单规范自动生成业务子路由（二级菜单项 = 一个页面）。

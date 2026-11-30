@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -39,6 +40,19 @@ func (r *GBConfigRepository) Get() (*gbconfig.Config, error) {
 }
 
 func (r *GBConfigRepository) Update(c *gbconfig.Config) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	var existing model.GBSIPConfig
+	err := r.db.First(&existing, 1).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return r.db.Create(&model.GBSIPConfig{
+			ID: 1, IP: c.IP, Port: c.Port, Domain: c.Domain, DeviceID: c.DeviceID,
+			Password: c.Password, Alarm: c.Alarm, RequirePreRegister: c.RequirePreRegister,
+			Transport: c.Transport, StreamMode: c.StreamMode, UpdateTime: now,
+		}).Error
+	}
+	if err != nil {
+		return err
+	}
 	return r.db.Model(&model.GBSIPConfig{}).Where("id = ?", 1).Updates(map[string]any{
 		"ip":                   c.IP,
 		"port":                 c.Port,
@@ -49,5 +63,6 @@ func (r *GBConfigRepository) Update(c *gbconfig.Config) error {
 		"require_pre_register": c.RequirePreRegister,
 		"transport":            c.Transport,
 		"stream_mode":          c.StreamMode,
+		"update_time":          now,
 	}).Error
 }

@@ -15,6 +15,7 @@ import (
 	deviceapp "zweb-server/internal/application/device"
 	dictapp "zweb-server/internal/application/dict"
 	eventapp "zweb-server/internal/application/event"
+	gbconfigapp "zweb-server/internal/application/gbconfig"
 	"zweb-server/internal/config"
 	"zweb-server/internal/gbsip"
 	"zweb-server/internal/infrastructure/persistence"
@@ -116,8 +117,9 @@ func main() {
 	dictHandler := handler.NewDictHandler(dictapp.NewService(dictRepo))
 	accessHandler := handler.NewAccessHandler(accessSvc)
 	eventHandler := handler.NewEventHandler(eventSvc)
+	gbConfigHandler := handler.NewGBConfigHandler(gbconfigapp.NewService(gbCfgRepo))
 
-	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, issuer)
+	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, issuer)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("zws-web-base 启动于 %s", addr)
