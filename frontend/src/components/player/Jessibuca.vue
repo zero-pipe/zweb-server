@@ -2,7 +2,7 @@
   <div
     ref="container"
     class="jessibuca-container"
-    style="width:100%;height:100%;background-color:#000;margin:0 auto;position:relative;"
+    style="width:100%;height:100%;margin:0 auto;position:relative;"
     @dblclick="fullscreenSwich"
     @mouseenter="showBar = true"
     @mouseleave="showBar = false"
@@ -352,8 +352,10 @@ export default {
 }
 </script>
 
-<style scoped>
-.jessibuca-container { position: relative; }
+<style scoped lang="scss">
+@import '@/styles/variables.scss';
+
+.jessibuca-container { position: relative; background: $playerStageBg; }
 
 /* 悬浮玻璃胶囊控制条 */
 .buttons-box {
@@ -366,11 +368,11 @@ export default {
   gap: 4px;
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(20, 24, 31, 0.55);
+  background: $playerCtrlBg;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: $playerCtrlShadow;
+  border: 1px solid $playerCtrlBorder;
   transition: opacity 0.25s ease;
   z-index: 10;
   user-select: none;
@@ -382,14 +384,14 @@ export default {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  color: #eef1f5;
+  color: $playerCtrlText;
   font-size: 16px;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
-.jbtn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.jbtn:hover { background: $playerCtrlHover; color: $surface; }
 .jbtn-text {
-  color: #cfd6df;
+  color: $playerCtrlTextSub;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   padding: 0 6px;
@@ -399,7 +401,7 @@ export default {
 .jdivider {
   width: 1px;
   height: 16px;
-  background: rgba(255, 255, 255, 0.18);
+  background: $playerCtrlDivider;
   margin: 0 4px;
 }
 </style>
