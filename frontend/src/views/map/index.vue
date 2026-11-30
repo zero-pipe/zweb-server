@@ -5,10 +5,10 @@
       <el-tabs v-model="tab" class="side-tabs">
         <el-tab-pane label="行政区划" name="region">
           <el-tree :key="'r'" lazy :load="loadRegionNode" :props="treeProps" node-key="id"
-                   highlight-current :expand-on-click-node="false" @node-click="onTreeClick">
+                   highlight-current @node-click="onTreeClick">
             <template slot-scope="{ data }">
               <span class="tn">
-                <i :class="data.isDevice ? 'el-icon-video-camera' : 'el-icon-map-location'" />
+                <i :class="data.isDevice ? 'el-icon-video-camera' : 'el-icon-folder'" />
                 <span class="tn-name">{{ data.name }}</span>
                 <i v-if="data.isDevice && data.online === false" class="tn-off">离线</i>
               </span>
@@ -17,10 +17,10 @@
         </el-tab-pane>
         <el-tab-pane label="业务分组" name="group">
           <el-tree :key="'g'" lazy :load="loadGroupNode" :props="treeProps" node-key="id"
-                   highlight-current :expand-on-click-node="false" @node-click="onTreeClick">
+                   highlight-current @node-click="onTreeClick">
             <template slot-scope="{ data }">
               <span class="tn">
-                <i :class="data.isDevice ? 'el-icon-video-camera' : 'el-icon-map-location'" />
+                <i :class="data.isDevice ? 'el-icon-video-camera' : 'el-icon-folder'" />
                 <span class="tn-name">{{ data.name }}</span>
                 <i v-if="data.isDevice && data.online === false" class="tn-off">离线</i>
               </span>
@@ -97,6 +97,7 @@ import CircleStyle from 'ol/style/Circle'
 import Fill from 'ol/style/Fill'
 import Stroke from 'ol/style/Stroke'
 import Text from 'ol/style/Text'
+import Icon from 'ol/style/Icon'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import 'ol/ol.css'
 import { listDeviceLocations, listDeviceChannels } from '@/api/device'
@@ -218,17 +219,28 @@ export default {
       })
       setTimeout(() => this.map && this.map.updateSize(), 60)
     },
+    iconBase(deviceType) {
+      switch (deviceType) {
+        case 'bullet':
+        case 'remote_ptz':
+          return 'camera3'
+        case 'ptz':
+          return 'camera2'
+        case 'dome':
+        case 'remote_dome':
+          return 'camera1'
+        default:
+          return 'camera'
+      }
+    },
     featureStyle(feature) {
       const online = feature.get('online')
+      const src = `/static/images/gis/${this.iconBase(feature.get('deviceType'))}${online ? '' : '-offline'}.png`
       return new Style({
-        image: new CircleStyle({
-          radius: online ? 9 : 8,
-          fill: new Fill({ color: online ? COLOR_ON : COLOR_OFF }),
-          stroke: new Stroke({ color: '#FFFFFF', width: 2 })
-        }),
+        image: new Icon({ src, anchor: [0.5, 1], scale: 0.9 }),
         text: new Text({
           text: feature.get('name') || '',
-          offsetY: 18,
+          offsetY: 14,
           font: '600 12px sans-serif',
           fill: new Fill({ color: '#202124' }),
           stroke: new Stroke({ color: '#FFFFFF', width: 3 }),
@@ -282,6 +294,7 @@ export default {
           f.set('device', d)
           f.set('online', !!d.online)
           f.set('name', d.name)
+          f.set('deviceType', d.deviceType)
           return f
         })
       this.vectorSource.addFeatures(feats)
