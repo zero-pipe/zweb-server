@@ -25,6 +25,14 @@ func (a previewLiveAdapter) StopLive(ctx context.Context, channelID int64) error
 	return a.svc.Stop(ctx, channelID)
 }
 
+func (a previewLiveAdapter) AliveStreams(ctx context.Context) (map[string]bool, error) {
+	return a.svc.AliveStreams(ctx)
+}
+
+func (a previewLiveAdapter) HasSession(channelID int64) bool {
+	return a.svc.HasSession(channelID)
+}
+
 // storageAdapter 把 ZCS 客户端适配为 record.StorageClient（转换任务列表类型）。
 type storageAdapter struct {
 	c *storageclient.ZCSClient

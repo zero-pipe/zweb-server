@@ -26,6 +26,10 @@ var (
 type LiveStreamer interface {
 	EnsureLive(ctx context.Context, channelID int64) (rtspURL string, err error)
 	StopLive(ctx context.Context, channelID int64) error
+	// AliveStreams 返回 ZMS 上当前有数据的流名集合（判断源流是否真实存活）。
+	AliveStreams(ctx context.Context) (map[string]bool, error)
+	// HasSession 本进程是否已跟踪该通道会话（重启后需重建以恢复媒体会话与单一受控流）。
+	HasSession(channelID int64) bool
 }
 
 // StorageTask ZCS 当前录制任务。
@@ -273,7 +277,7 @@ func (s *Service) Disable(ctx context.Context, deviceID int64) error {
 	return s.plans.SetPlanEnabled(deviceID, false)
 }
 
-// Reconcile 看护器单轮：对齐 ZCS 真实任务，回写录像状态，断流补推。
+// Reconcile 看护器单轮：以 ZMS 源流存活为准自愈，并对齐 ZCS 任务、回写录像状态。
 func (s *Service) Reconcile(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,6 +289,11 @@ func (s *Service) Reconcile(ctx context.Context) {
 	node, err := s.pickStorageNode()
 	if err != nil {
 		return // 无存储节点：不处理（状态保持）
+	}
+	// 源流存活集合：ZMS 不可达则不处理，避免误判导致反复重启取流。
+	alive, err := s.live.AliveStreams(ctx)
+	if err != nil {
+		return
 	}
 	tasks, err := s.store.RecordList(ctx, node.IP, node.HTTPPort, node.Secret)
 	if err != nil {
@@ -306,29 +315,35 @@ func (s *Service) Reconcile(ctx context.Context) {
 			continue
 		}
 		for _, c := range chs {
-			if running[c.ChannelKey] {
-				if c.RecState != domainrecord.RecStateRecording {
-					_ = s.plans.SetChannelRecState(c.ChannelKey, domainrecord.RecStateRecording)
+			// 1) 源流不存活，或本进程未跟踪该会话（重启后残留流）：清缓存并强制重新 INVITE，
+			//    恢复单一受控流并让「媒体会话」重新可见。
+			if !alive[c.ChannelKey] || !s.live.HasSession(c.ChannelID) {
+				_ = s.live.StopLive(ctx, c.ChannelID)
+				if _, e := s.live.EnsureLive(ctx, c.ChannelID); e != nil {
+					s.setState(c.ChannelKey, c.RecState, domainrecord.RecStateError)
+					continue
 				}
-				continue
 			}
-			// 未在录制：重推流并重启录制。
-			rtsp, e := s.live.EnsureLive(ctx, c.ChannelID)
-			if e != nil {
-				if c.RecState != domainrecord.RecStateError {
-					_ = s.plans.SetChannelRecState(c.ChannelKey, domainrecord.RecStateError)
+			// 2) ZCS 无该任务：下发起录。
+			if !running[c.ChannelKey] {
+				rtsp, e := s.live.EnsureLive(ctx, c.ChannelID)
+				if e != nil || s.store.RecordStart(ctx, node.IP, node.HTTPPort, node.Secret, c.ChannelKey, rtsp) != nil {
+					s.setState(c.ChannelKey, c.RecState, domainrecord.RecStateError)
+					continue
 				}
-				continue
 			}
-			if e := s.store.RecordStart(ctx, node.IP, node.HTTPPort, node.Secret, c.ChannelKey, rtsp); e != nil {
-				if c.RecState != domainrecord.RecStateError {
-					_ = s.plans.SetChannelRecState(c.ChannelKey, domainrecord.RecStateError)
-				}
-			} else if c.RecState != domainrecord.RecStateRecording {
-				_ = s.plans.SetChannelRecState(c.ChannelKey, domainrecord.RecStateRecording)
-			}
+			// 3) 流存活且任务在：正常录制。
+			s.setState(c.ChannelKey, c.RecState, domainrecord.RecStateRecording)
 		}
 	}
+}
+
+// setState 仅在状态变化时写库，减少无谓更新。
+func (s *Service) setState(channelKey string, cur, want int) {
+	if cur == want {
+		return
+	}
+	_ = s.plans.SetChannelRecState(channelKey, want)
 }
 
 // ListCloud 查询某通道某天（毫秒区间）的云端录像片段，含回放基址。

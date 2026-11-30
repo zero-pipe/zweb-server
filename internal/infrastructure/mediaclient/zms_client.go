@@ -89,3 +89,33 @@ func (c *ZMSClient) CloseStream(ctx context.Context, ip string, httpPort int, se
 	_, err := c.call(ctx, ip, httpPort, secret, "media/close", q)
 	return err
 }
+
+// Streams 返回某 app 下当前**有数据在流**（bytesSpeed>0）的流名集合。
+func (c *ZMSClient) Streams(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]bool, error) {
+	q := url.Values{}
+	if app != "" {
+		q.Set("app", app)
+	}
+	r, err := c.call(ctx, ip, httpPort, secret, "media/list", q)
+	if err != nil {
+		return nil, err
+	}
+	var items []struct {
+		App        string `json:"app"`
+		Stream     string `json:"stream"`
+		BytesSpeed int64  `json:"bytesSpeed"`
+	}
+	if len(r.Data) > 0 {
+		_ = json.Unmarshal(r.Data, &items)
+	}
+	out := make(map[string]bool, len(items))
+	for _, it := range items {
+		if app != "" && it.App != app {
+			continue
+		}
+		if it.BytesSpeed > 0 {
+			out[it.Stream] = true
+		}
+	}
+	return out, nil
+}

@@ -32,6 +32,8 @@ type MediaClient interface {
 	OpenRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string, tcpMode int) (int, error)
 	CloseRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
 	CloseStream(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
+	// Streams 返回某 app 下当前有数据的流名集合（用于录制看护器判断源流是否存活）。
+	Streams(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]bool, error)
 }
 
 // Inviter SIP 预览能力（gbsip.Manager 实现）。
@@ -219,8 +221,36 @@ func (s *Service) resolve(channelID int64) (*channel.Channel, *device.Device, *d
 	return ch, dev, b, nil
 }
 
-func (s *Service) pickNode() (*domainmedia.MediaServer, error) {
-	nodes, err := s.nodes.ListMediaServers()
+// HasSession 本进程是否已跟踪某通道的预览/录制会话（用于录制看护器判断是否需要重建会话）。
+func (s *Service) HasSession(channelID int64) bool {
+	ch, err := s.channels.GetChannel(channelID)
+	if err != nil || ch == nil {
+		return false
+	}
+	dev, err := s.devices.GetDevice(ch.DeviceID)
+	if err != nil || dev == nil {
+		return false
+	}
+	stream := liveStream(dev, ch)
+	if stream == "" {
+		return false
+	}
+	s.mu.Lock()
+	_, ok := s.sessions[stream]
+	s.mu.Unlock()
+	return ok
+}
+
+// AliveStreams 返回当前在 ZMS 上有数据的 live 流名集合（录制看护器判断源流存活用）。
+func (s *Service) AliveStreams(ctx context.Context) (map[string]bool, error) {
+	node, err := s.pickNode()
+	if err != nil {
+		return nil, err
+	}
+	return s.media.Streams(ctx, node.IP, node.HTTPPort, node.Secret, liveApp)
+}
+
+func (s *Service) pickNode() (*domainmedia.MediaServer, error) {	nodes, err := s.nodes.ListMediaServers()
 	if err != nil {
 		return nil, err
 	}

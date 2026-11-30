@@ -49,7 +49,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column type="selection" width="42" />
+        <el-table-column type="selection" width="56" align="center" />
         <el-table-column prop="deviceName" label="设备名称" min-width="180" show-overflow-tooltip>
           <template v-slot:default="{ row }">{{ row.deviceName || '未命名设备' }}</template>
         </el-table-column>
