@@ -194,6 +194,7 @@ func (r *EventRepository) ListEvents(f event.Filter) ([]*event.Event, int64, err
 	for i := range ms {
 		out = append(out, toEvent(&ms[i]))
 	}
+	r.fillEventNames(out)
 	return out, total, nil
 }
 
@@ -212,6 +213,7 @@ func (r *EventRepository) ListAlarms(f event.Filter) ([]*event.Alarm, int64, err
 	for i := range ms {
 		out = append(out, toAlarm(&ms[i]))
 	}
+	r.fillAlarmNames(out)
 	return out, total, nil
 }
 
@@ -222,6 +224,62 @@ func (r *EventRepository) UpdateAlarmDisposal(id int64, status, handledBy, remar
 		"remark":     strPtrOrNil(remark),
 		"handled_at": handledAt,
 	}).Error
+}
+
+// fillEventNames 批量补全设备/通道可读名称（内码 → 名称），避免前端展示内码。
+func (r *EventRepository) fillEventNames(list []*event.Event) {
+	if len(list) == 0 {
+		return
+	}
+	dc := make([]string, 0, len(list))
+	cc := make([]string, 0, len(list))
+	for _, e := range list {
+		dc = append(dc, e.DeviceInternalCode)
+		cc = append(cc, e.ChannelInternalCode)
+	}
+	dm := r.nameMap(&model.Device{}, dc)
+	cm := r.nameMap(&model.Channel{}, cc)
+	for _, e := range list {
+		e.DeviceName = dm[e.DeviceInternalCode]
+		e.ChannelName = cm[e.ChannelInternalCode]
+	}
+}
+
+func (r *EventRepository) fillAlarmNames(list []*event.Alarm) {
+	if len(list) == 0 {
+		return
+	}
+	dc := make([]string, 0, len(list))
+	cc := make([]string, 0, len(list))
+	for _, a := range list {
+		dc = append(dc, a.DeviceInternalCode)
+		cc = append(cc, a.ChannelInternalCode)
+	}
+	dm := r.nameMap(&model.Device{}, dc)
+	cm := r.nameMap(&model.Channel{}, cc)
+	for _, a := range list {
+		a.DeviceName = dm[a.DeviceInternalCode]
+		a.ChannelName = cm[a.ChannelInternalCode]
+	}
+}
+
+// nameMap 按 internal_code 批量取 name（空/缺失的跳过）。
+func (r *EventRepository) nameMap(m any, codes []string) map[string]string {
+	out := map[string]string{}
+	if len(codes) == 0 {
+		return out
+	}
+	var rows []struct {
+		InternalCode string `gorm:"column:internal_code"`
+		Name         string `gorm:"column:name"`
+	}
+	if err := r.db.Model(m).Select("internal_code, name").Where("internal_code IN ?", codes).Scan(&rows).Error; err != nil {
+		return out
+	}
+	for _, x := range rows {
+		out[x.InternalCode] = x.Name
+	}
+	return out
 }
 
 func applyEventFilter(q *gorm.DB, f event.Filter) *gorm.DB {

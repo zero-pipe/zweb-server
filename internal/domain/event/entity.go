@@ -60,6 +60,9 @@ type Event struct {
 	ReceivedAt          int64   `json:"receivedAt"`
 	DeviceInternalCode  string  `json:"deviceInternalCode"`
 	ChannelInternalCode string  `json:"channelInternalCode"`
+	// 可读名称（查询时 join 补全，仅读投影，不落库）。
+	DeviceName  string `json:"deviceName"`
+	ChannelName string `json:"channelName"`
 	BBoxJSON            string  `json:"bboxJson"`
 	ImageURL            string  `json:"imageUrl"`
 	RawJSON             string  `json:"-"`
@@ -78,6 +81,9 @@ type Alarm struct {
 	AlarmTime           int64    `json:"alarmTime"`
 	DeviceInternalCode  string   `json:"deviceInternalCode"`
 	ChannelInternalCode string   `json:"channelInternalCode"`
+	// 可读名称（查询时 join 补全，仅读投影，不落库）。
+	DeviceName  string `json:"deviceName"`
+	ChannelName string `json:"channelName"`
 	Longitude           *float64 `json:"longitude"`
 	Latitude            *float64 `json:"latitude"`
 	BBoxJSON            string   `json:"bboxJson"`

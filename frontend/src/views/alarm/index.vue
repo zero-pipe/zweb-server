@@ -35,8 +35,12 @@
         <el-table-column label="报警时间" width="170">
           <template v-slot:default="{ row }">{{ formatMs(row.alarmTime) }}</template>
         </el-table-column>
-        <el-table-column prop="deviceInternalCode" label="设备内码" min-width="130" show-overflow-tooltip />
-        <el-table-column prop="channelInternalCode" label="通道内码" min-width="130" show-overflow-tooltip />
+        <el-table-column label="设备" min-width="130" show-overflow-tooltip>
+          <template v-slot:default="{ row }">{{ row.deviceName || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="通道" min-width="130" show-overflow-tooltip>
+          <template v-slot:default="{ row }">{{ row.channelName || '—' }}</template>
+        </el-table-column>
         <el-table-column label="报警类型" width="130">
           <template v-slot:default="{ row }">{{ typeName(row.alarmCode) }}</template>
         </el-table-column>
