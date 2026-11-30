@@ -123,6 +123,8 @@ type Filter struct {
 	Status    string
 	StartMs   int64
 	EndMs     int64
+	// Order 时间排序方向："asc" 最早在前；其它/空 = "desc" 最新在前。
+	Order string
 }
 
 // Repository 事件/报警/订阅仓储。

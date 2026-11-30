@@ -2,11 +2,11 @@
   <div class="app-container">
     <div class="app-card">
       <el-form :inline="true" size="small" class="toolbar">
-        <el-form-item label="搜索">
+        <el-form-item>
           <el-input
             v-model="query"
             style="width: 200px"
-            placeholder="名称 / 国标编号 / 内码"
+            placeholder="名称 / 国标编号"
             prefix-icon="el-icon-search"
             clearable
             @keyup.enter.native="reload"

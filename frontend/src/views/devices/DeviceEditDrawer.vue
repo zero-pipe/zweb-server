@@ -86,8 +86,8 @@
           </el-table-column>
           <el-table-column prop="kind" label="种类" width="110" />
           <el-table-column prop="status" label="状态" width="80" />
-          <el-table-column label="编码" min-width="140" show-overflow-tooltip>
-            <template v-slot:default="{ row }">{{ row.gbCode || row.externalKey || '—' }}</template>
+          <el-table-column v-if="protocol === 'gb28181'" label="国标编号" min-width="140" show-overflow-tooltip>
+            <template v-slot:default="{ row }">{{ row.gbCode || '—' }}</template>
           </el-table-column>
         </el-table>
         <p class="hint block">通道名称/类型/方位的编辑在设备列表「通道」页进行。</p>

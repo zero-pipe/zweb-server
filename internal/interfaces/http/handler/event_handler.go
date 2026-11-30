@@ -89,5 +89,6 @@ func parseEventFilter(c *gin.Context) event.Filter {
 		Severity:  c.Query("severity"),
 		Status:    c.Query("status"),
 		StartMs:   start, EndMs: end,
+		Order: c.Query("order"),
 	}
 }

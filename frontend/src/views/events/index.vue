@@ -31,6 +31,12 @@
             @change="reload"
           />
         </el-form-item>
+        <el-form-item label="排序">
+          <el-radio-group v-model="order" size="small" @change="reload">
+            <el-radio-button label="desc">最新在前</el-radio-button>
+            <el-radio-button label="asc">最早在前</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item>
           <el-button icon="el-icon-refresh-right" :loading="loading" @click="loadList">刷新</el-button>
         </el-form-item>
@@ -57,7 +63,6 @@
         <el-table-column label="状态" width="100">
           <template v-slot:default="{ row }">{{ statusLabel(row.status) }}</template>
         </el-table-column>
-        <el-table-column prop="source" label="来源" width="100" />
       </el-table>
 
       <el-pagination
@@ -83,6 +88,7 @@ export default {
     return {
       loading: false, list: [], total: 0, page: 1, count: 20,
       range: null,
+      order: 'desc',
       filter: { eventType: '', severity: '', status: '' },
       types: [],
       severities: [
@@ -117,6 +123,7 @@ export default {
       this.loading = true
       const params = {
         page: this.page, count: this.count,
+        order: this.order,
         eventType: this.filter.eventType || undefined,
         severity: this.filter.severity || undefined,
         status: this.filter.status || undefined

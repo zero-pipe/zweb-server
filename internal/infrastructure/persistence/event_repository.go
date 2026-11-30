@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"errors"
+	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -187,7 +188,7 @@ func (r *EventRepository) ListEvents(f event.Filter) ([]*event.Event, int64, err
 		return nil, 0, err
 	}
 	var ms []model.Event
-	if err := q.Order("occurred_at DESC, id DESC").Offset((f.Page - 1) * f.Count).Limit(f.Count).Find(&ms).Error; err != nil {
+	if err := q.Order(orderClause(f, "occurred_at")).Offset((f.Page - 1) * f.Count).Limit(f.Count).Find(&ms).Error; err != nil {
 		return nil, 0, err
 	}
 	out := make([]*event.Event, 0, len(ms))
@@ -206,7 +207,7 @@ func (r *EventRepository) ListAlarms(f event.Filter) ([]*event.Alarm, int64, err
 		return nil, 0, err
 	}
 	var ms []model.Alarm
-	if err := q.Order("alarm_time DESC, id DESC").Offset((f.Page - 1) * f.Count).Limit(f.Count).Find(&ms).Error; err != nil {
+	if err := q.Order(orderClause(f, "alarm_time")).Offset((f.Page - 1) * f.Count).Limit(f.Count).Find(&ms).Error; err != nil {
 		return nil, 0, err
 	}
 	out := make([]*event.Alarm, 0, len(ms))
@@ -280,6 +281,14 @@ func (r *EventRepository) nameMap(m any, codes []string) map[string]string {
 		out[x.InternalCode] = x.Name
 	}
 	return out
+}
+
+// orderClause 按 Filter.Order 生成排序：asc=最早在前，其它=最新在前（默认）。
+func orderClause(f event.Filter, timeCol string) string {
+	if strings.EqualFold(f.Order, "asc") {
+		return timeCol + " ASC, id ASC"
+	}
+	return timeCol + " DESC, id DESC"
 }
 
 func applyEventFilter(q *gorm.DB, f event.Filter) *gorm.DB {
