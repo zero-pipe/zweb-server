@@ -59,6 +59,13 @@ export default {
       }
     }
   },
+  mounted() {
+    // 创建时若已带地址（如点播直连、重开弹窗），初始化后自动起播。
+    // watch 只对「变化」触发，覆盖不到初始值，这里补上。
+    if (this.videoUrl) {
+      this.$nextTick(() => { if (this.videoUrl) this.play(this.videoUrl) })
+    }
+  },
   beforeDestroy() {
     this._isDestroyed = true
     clearTimeout(this._sizeWaitTimer)
