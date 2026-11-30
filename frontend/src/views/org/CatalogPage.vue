@@ -258,7 +258,11 @@ export default {
         })
         .catch(() => resolve([]))
     },
-    onNodeClick(data) {
+    onNodeClick(data, node) {
+      // 有下级且未展开时，点击节点即展开（只展开不折叠，避免查看设备时把子级收起）。
+      if (node && !node.isLeaf && !node.expanded) {
+        node.expand()
+      }
       this.current = data
       this.path = this.buildPath(data)
       this.page = 1
