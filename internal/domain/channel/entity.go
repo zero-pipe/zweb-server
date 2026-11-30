@@ -87,10 +87,20 @@ type Detail struct {
 	Capabilities []*Capability `json:"capabilities"`
 }
 
+// Patch 通道可编辑字段（nil 表示不改）。
+type Patch struct {
+	Name        *string `json:"name"`
+	ChannelType *string `json:"channelType"`
+	Direction   *int    `json:"direction"`
+	Enabled     *bool   `json:"enabled"`
+}
+
 // Repository 通道仓储。
 type Repository interface {
 	// UpsertChannel 按 internal_code 或 (device_id, external_key) 幂等写入，返回实际落库的通道。
 	UpsertChannel(ch *Channel) (*Channel, error)
+	// UpdateChannel 更新通道可编辑字段（name/channel_type/kind/status/online/update_time）。
+	UpdateChannel(ch *Channel) error
 	GetChannel(id int64) (*Channel, error)
 	GetChannelByInternalCode(code string) (*Channel, error)
 	GetChannelByExternalKey(deviceID int64, externalKey string) (*Channel, error)

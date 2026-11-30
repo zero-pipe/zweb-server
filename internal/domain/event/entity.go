@@ -1,0 +1,137 @@
+// Package event 事件与报警领域：事件类型、事件信封、报警投影、订阅状态。
+package event
+
+// 订阅种类（与 gbsip 一致；gb28181 用前三个，onvif 用 event）。
+const (
+	SubCatalog        = "catalog"
+	SubMobilePosition = "mobile_position"
+	SubAlarm          = "alarm"
+	SubEvent          = "event"
+)
+
+// 订阅状态。
+const (
+	SubStatusActive = "active"
+	SubStatusEnded  = "ended"
+	SubStatusError  = "error"
+)
+
+// 报警处置状态。
+const (
+	AlarmUnhandled = "unhandled"
+	AlarmHandled   = "handled"
+	AlarmIgnored   = "ignored"
+)
+
+// 事件处置状态。
+const (
+	EventNew     = "new"
+	EventHandled = "handled"
+	EventIgnored = "ignored"
+)
+
+// 来源协议。
+const (
+	SourceGB28181 = "gb28181"
+	SourceONVIF   = "onvif"
+)
+
+// Type 事件类型。
+type Type struct {
+	Code          string `json:"code"`
+	Name          string `json:"name"`
+	Category      string `json:"category"`
+	Severity      string `json:"severity"`
+	AlarmEligible bool   `json:"alarmEligible"`
+	RequiresVideo bool   `json:"requiresVideo"`
+	Enabled       bool   `json:"enabled"`
+}
+
+// Event 事件信封。
+type Event struct {
+	ID                  int64   `json:"id"`
+	EventID             string  `json:"eventId"`
+	DeviceID            int64   `json:"deviceId"`
+	ChannelID           *int64  `json:"channelId"`
+	EventType           string  `json:"eventType"`
+	Severity            string  `json:"severity"`
+	Status              string  `json:"status"`
+	OccurredAt          int64   `json:"occurredAt"`
+	ReceivedAt          int64   `json:"receivedAt"`
+	DeviceInternalCode  string  `json:"deviceInternalCode"`
+	ChannelInternalCode string  `json:"channelInternalCode"`
+	BBoxJSON            string  `json:"bboxJson"`
+	ImageURL            string  `json:"imageUrl"`
+	RawJSON             string  `json:"-"`
+	Source              string  `json:"source"`
+	CreateTime          string  `json:"createTime"`
+}
+
+// Alarm 报警投影。
+type Alarm struct {
+	ID                  int64    `json:"id"`
+	EventID             string   `json:"eventId"`
+	DeviceID            int64    `json:"deviceId"`
+	ChannelID           *int64   `json:"channelId"`
+	AlarmCode           string   `json:"alarmCode"`
+	Severity            string   `json:"severity"`
+	AlarmTime           int64    `json:"alarmTime"`
+	DeviceInternalCode  string   `json:"deviceInternalCode"`
+	ChannelInternalCode string   `json:"channelInternalCode"`
+	Longitude           *float64 `json:"longitude"`
+	Latitude            *float64 `json:"latitude"`
+	BBoxJSON            string   `json:"bboxJson"`
+	Status              string   `json:"status"`
+	HandledBy           string   `json:"handledBy"`
+	HandledAt           int64    `json:"handledAt"`
+	Remark              string   `json:"remark"`
+	CreateTime          string   `json:"createTime"`
+}
+
+// Subscription 订阅状态。
+type Subscription struct {
+	ID          int64  `json:"id"`
+	DeviceID    int64  `json:"deviceId"`
+	Protocol    string `json:"protocol"`
+	Kind        string `json:"kind"`
+	Enabled     bool   `json:"enabled"`
+	CycleSec    int    `json:"cycleSec"`
+	IntervalSec int    `json:"intervalSec"`
+	RemoteID    string `json:"remoteId"`
+	Status      string `json:"status"`
+	LastError   string `json:"lastError"`
+	LastNotify  int64  `json:"lastNotify"`
+	ExpireAt    int64  `json:"expireAt"`
+	CreateTime  string `json:"createTime"`
+	UpdateTime  string `json:"updateTime"`
+}
+
+// Filter 事件查询条件。
+type Filter struct {
+	Page      int
+	Count     int
+	DeviceID  int64
+	ChannelID int64
+	EventType string
+	Severity  string
+	Status    string
+	StartMs   int64
+	EndMs     int64
+}
+
+// Repository 事件/报警/订阅仓储。
+type Repository interface {
+	SaveEvent(e *Event) error
+	SaveAlarm(a *Alarm) error
+	GetEventType(code string) (*Type, error)
+	ListEventTypes() ([]*Type, error)
+
+	UpsertSubscription(s *Subscription) error
+	GetSubscription(deviceID int64, kind string) (*Subscription, error)
+	ListSubscriptions(deviceID int64) ([]*Subscription, error)
+	TouchSubscriptionNotify(deviceID int64, kind string, ts int64) error
+
+	ListEvents(f Filter) ([]*Event, int64, error)
+	ListAlarms(f Filter) ([]*Alarm, int64, error)
+	UpdateAlarmDisposal(id int64, status, handledBy, remark string, handledAt int64) error
+}

@@ -1,0 +1,308 @@
+package device
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"zweb-server/internal/domain/device"
+)
+
+var (
+	ErrNameRequired     = errors.New("请输入设备名称")
+	ErrBadProtocol      = errors.New("不支持的接入协议")
+	ErrGBCodeRequired   = errors.New("请输入国标编号")
+	ErrGBCodeExists     = errors.New("国标编号已存在")
+	ErrONVIFAddrInvalid = errors.New("请输入设备 IP")
+	ErrONVIFAddrExists  = errors.New("该 IP:端口 已存在")
+	ErrDeviceNotFound   = errors.New("设备不存在")
+)
+
+const timeLayout = "2006-01-02 15:04:05"
+
+// Service 设备应用服务。
+type Service struct {
+	repo device.Repository
+	now  func() time.Time
+}
+
+func NewService(repo device.Repository) *Service {
+	return &Service{repo: repo, now: time.Now}
+}
+
+// ListInput 设备列表查询条件。
+type ListInput struct {
+	Page       int
+	Count      int
+	Query      string
+	Protocol   string
+	Status     string
+	DeviceType string
+}
+
+// List 分页设备列表。
+func (s *Service) List(ctx context.Context, in ListInput) ([]*device.Summary, int64, error) {
+	if in.Page <= 0 {
+		in.Page = 1
+	}
+	if in.Count <= 0 || in.Count > 200 {
+		in.Count = 15
+	}
+	return s.repo.ListDevices(in.Page, in.Count, in.Query, in.Protocol, in.Status, in.DeviceType)
+}
+
+// GBInput 国标接入参数。
+type GBInput struct {
+	DeviceID string `json:"deviceId"`
+	Password string `json:"password"`
+	Charset  string `json:"charset"`
+}
+
+// ONVIFInput ONVIF 接入参数。
+type ONVIFInput struct {
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// CreateInput 添加设备入参。
+type CreateInput struct {
+	Protocol     string      `json:"protocol"`
+	Name         string      `json:"name"`
+	Manufacturer string      `json:"manufacturer"`
+	DeviceType   string      `json:"deviceType"`
+	GB           *GBInput    `json:"gb"`
+	ONVIF        *ONVIFInput `json:"onvif"`
+}
+
+// Create 添加设备（设备主表 + 接入绑定）。
+func (s *Service) Create(ctx context.Context, in CreateInput) (*device.Detail, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, ErrNameRequired
+	}
+	now := s.now().Format(timeLayout)
+
+	d := &device.Device{
+		Name:         name,
+		Manufacturer: strings.TrimSpace(in.Manufacturer),
+		DeviceType:   strings.TrimSpace(in.DeviceType),
+		Online:       false,
+		Enabled:      true,
+		Status:       device.StatusOff,
+		CreateTime:   now,
+		UpdateTime:   now,
+	}
+
+	b := &device.Binding{Mode: "", Status: ""}
+	switch in.Protocol {
+	case device.ProtocolGB28181:
+		if in.GB == nil || strings.TrimSpace(in.GB.DeviceID) == "" {
+			return nil, ErrGBCodeRequired
+		}
+		gbCode := strings.TrimSpace(in.GB.DeviceID)
+		if len(gbCode) > 20 {
+			return nil, ErrGBCodeRequired
+		}
+		exist, err := s.repo.GetDeviceByGBCode(gbCode)
+		if err != nil {
+			return nil, err
+		}
+		if exist != nil {
+			return nil, ErrGBCodeExists
+		}
+		dup, err := s.repo.GetBindingByExternal(device.ProtocolGB28181, gbCode)
+		if err != nil {
+			return nil, err
+		}
+		if dup != nil {
+			return nil, ErrGBCodeExists
+		}
+		d.GBCode = gbCode
+		b.Protocol = device.ProtocolGB28181
+		b.Mode = device.ModePassive
+		b.ExternalID = gbCode
+		b.ConfigJSON = marshal(map[string]string{
+			"password": in.GB.Password,
+			"charset":  in.GB.Charset,
+		})
+
+	case device.ProtocolONVIF:
+		if in.ONVIF == nil || strings.TrimSpace(in.ONVIF.IP) == "" {
+			return nil, ErrONVIFAddrInvalid
+		}
+		port := in.ONVIF.Port
+		if port <= 0 {
+			port = 80
+		}
+		endpoint := fmt.Sprintf("%s:%d", strings.TrimSpace(in.ONVIF.IP), port)
+		dup, err := s.repo.GetBindingByExternal(device.ProtocolONVIF, endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if dup != nil {
+			return nil, ErrONVIFAddrExists
+		}
+		b.Protocol = device.ProtocolONVIF
+		b.Mode = device.ModeActive
+		b.ExternalID = endpoint
+		b.Endpoint = endpoint
+		b.ConfigJSON = marshal(map[string]string{
+			"username": in.ONVIF.Username,
+			"password": in.ONVIF.Password,
+		})
+
+	default:
+		return nil, ErrBadProtocol
+	}
+
+	code, err := s.genInternalCode()
+	if err != nil {
+		return nil, err
+	}
+	d.InternalCode = code
+	if err := s.repo.CreateDevice(d); err != nil {
+		return nil, err
+	}
+	b.DeviceID = d.ID
+	if err := s.repo.UpsertBinding(b); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, d.ID)
+}
+
+// Get 设备详情（主表 + 扩展 + 绑定）。
+func (s *Service) Get(ctx context.Context, id int64) (*device.Detail, error) {
+	d, err := s.repo.GetDevice(id)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, ErrDeviceNotFound
+	}
+	ext, err := s.repo.GetDeviceExt(id)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.repo.GetBindingByDevice(id)
+	if err != nil {
+		return nil, err
+	}
+	return &device.Detail{Device: d, Ext: ext, Binding: b}, nil
+}
+
+// Update 编辑设备（主表 + 扩展）。
+func (s *Service) Update(ctx context.Context, id int64, p device.Patch) (*device.Detail, error) {
+	d, err := s.repo.GetDevice(id)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, ErrDeviceNotFound
+	}
+	applyDevicePatch(d, p)
+	if strings.TrimSpace(d.Name) == "" {
+		return nil, ErrNameRequired
+	}
+	d.UpdateTime = s.now().Format(timeLayout)
+	if err := s.repo.UpdateDevice(d); err != nil {
+		return nil, err
+	}
+
+	ext, err := s.repo.GetDeviceExt(id)
+	if err != nil {
+		return nil, err
+	}
+	if ext == nil {
+		ext = &device.DeviceExt{}
+	}
+	applyExtPatch(ext, p)
+	if err := s.repo.UpsertDeviceExt(id, ext); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
+// Delete 删除设备（外键级联清理绑定/扩展/通道）。
+func (s *Service) Delete(ctx context.Context, id int64) error {
+	d, err := s.repo.GetDevice(id)
+	if err != nil {
+		return err
+	}
+	if d == nil {
+		return ErrDeviceNotFound
+	}
+	return s.repo.DeleteDevice(id)
+}
+
+func (s *Service) genInternalCode() (string, error) {
+	for i := 0; i < 5; i++ {
+		code := "D" + strings.ToUpper(strconv.FormatInt(s.now().UnixNano()+int64(i), 36))
+		exist, err := s.repo.GetDeviceByInternalCode(code)
+		if err != nil {
+			return "", err
+		}
+		if exist == nil {
+			return code, nil
+		}
+	}
+	return "", errors.New("生成设备内码失败，请重试")
+}
+
+func marshal(v any) string {
+	buf, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(buf)
+}
+
+func applyDevicePatch(d *device.Device, p device.Patch) {
+	if p.Name != nil {
+		d.Name = strings.TrimSpace(*p.Name)
+	}
+	if p.Manufacturer != nil {
+		d.Manufacturer = strings.TrimSpace(*p.Manufacturer)
+	}
+	if p.Model != nil {
+		d.Model = strings.TrimSpace(*p.Model)
+	}
+	if p.Firmware != nil {
+		d.Firmware = strings.TrimSpace(*p.Firmware)
+	}
+	if p.SerialNumber != nil {
+		d.SerialNumber = strings.TrimSpace(*p.SerialNumber)
+	}
+	if p.DeviceType != nil {
+		d.DeviceType = strings.TrimSpace(*p.DeviceType)
+	}
+	if p.Enabled != nil {
+		d.Enabled = *p.Enabled
+	}
+}
+
+func applyExtPatch(ext *device.DeviceExt, p device.Patch) {
+	if p.Longitude != nil {
+		ext.Longitude = p.Longitude
+	}
+	if p.Latitude != nil {
+		ext.Latitude = p.Latitude
+	}
+	if p.Address != nil {
+		ext.Address = strings.TrimSpace(*p.Address)
+	}
+	if p.GeoCoordSys != nil {
+		ext.GeoCoordSys = strings.TrimSpace(*p.GeoCoordSys)
+	}
+	if p.Remark != nil {
+		ext.Remark = strings.TrimSpace(*p.Remark)
+	}
+	if p.Tags != nil {
+		ext.Tags = strings.TrimSpace(*p.Tags)
+	}
+}

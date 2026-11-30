@@ -13,6 +13,12 @@ const (
 	ModeActive  = "active"  // 平台主动连接（ONVIF）
 )
 
+// 设备注册状态。
+const (
+	StatusOn  = "ON"
+	StatusOff = "OFF"
+)
+
 // Device 物理设备（稳定信息）。
 type Device struct {
 	ID           int64  `json:"id"`
@@ -74,13 +80,16 @@ type Patch struct {
 	Name         *string  `json:"name"`
 	Manufacturer *string  `json:"manufacturer"`
 	Model        *string  `json:"model"`
+	Firmware     *string  `json:"firmware"`
 	SerialNumber *string  `json:"serialNumber"`
 	DeviceType   *string  `json:"deviceType"`
 	Enabled      *bool    `json:"enabled"`
 	Longitude    *float64 `json:"longitude"`
 	Latitude     *float64 `json:"latitude"`
 	Address      *string  `json:"address"`
+	GeoCoordSys  *string  `json:"geoCoordSys"`
 	Remark       *string  `json:"remark"`
+	Tags         *string  `json:"tags"`
 }
 
 // Repository 设备仓储（application 只依赖此接口）。
@@ -90,7 +99,8 @@ type Repository interface {
 	GetDevice(id int64) (*Device, error)
 	GetDeviceByGBCode(gbCode string) (*Device, error)
 	GetDeviceByInternalCode(code string) (*Device, error)
-	ListDevices(page, count int, query, protocol string) ([]*Summary, int64, error)
+	// ListDevices 分页设备列表；protocol/status/deviceType 为空表示不过滤（status: online|offline）。
+	ListDevices(page, count int, query, protocol, status, deviceType string) ([]*Summary, int64, error)
 	SetOnline(id int64, online bool, status string) error
 	DeleteDevice(id int64) error
 
@@ -98,6 +108,8 @@ type Repository interface {
 	GetBindingByDevice(deviceID int64) (*Binding, error)
 	GetBindingByExternal(protocol, externalID string) (*Binding, error)
 	TouchLastSeen(deviceID int64, ts int64) error
+	// SetBindingState 更新接入绑定的地址/状态/最近心跳（注册/离线时用）。
+	SetBindingState(deviceID int64, endpoint, status string, lastSeen int64) error
 
 	GetDeviceExt(deviceID int64) (*DeviceExt, error)
 	UpsertDeviceExt(deviceID int64, ext *DeviceExt) error

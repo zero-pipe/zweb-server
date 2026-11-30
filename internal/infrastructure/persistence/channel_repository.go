@@ -81,6 +81,18 @@ func (r *ChannelRepository) updateChannelRow(id int64, ch *channel.Channel) (*ch
 	return r.GetChannel(id)
 }
 
+// UpdateChannel 更新通道可编辑字段（不触碰协议侧标识）。
+func (r *ChannelRepository) UpdateChannel(ch *channel.Channel) error {
+	return r.db.Model(&model.Channel{}).Where("id = ?", ch.ID).Updates(map[string]any{
+		"kind":         ch.Kind,
+		"channel_type": ch.ChannelType,
+		"name":         ch.Name,
+		"online":       ch.Online,
+		"status":       ch.Status,
+		"update_time":  ch.UpdateTime,
+	}).Error
+}
+
 func (r *ChannelRepository) GetChannel(id int64) (*channel.Channel, error) {
 	var m model.Channel
 	err := r.db.First(&m, id).Error

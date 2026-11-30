@@ -71,6 +71,7 @@
 ## 5. 页面展示与前端契约
 
 - 前端视觉/布局/菜单/登录的唯一权威：`docs/前端规范.md`（设计令牌在 `frontend/src/styles/variables.scss`，菜单在 `frontend/src/layout/menu.js`）。新页面必须按规范产出，禁止临时造色/造布局。
+- **已删除菜单不得迁回**：分屏监控 `/live`、插件管理 `/plugins`、资源监控 `/dashboard`、历史日志、实时日志、一级「系统配置」（数据字典 `/dict` 并入运维管理）。登录落地页为 `/devices`。
 - 每个业务页展示哪些字段、筛什么、依赖哪些能力，落地时在 `docs/页面业务矩阵.md` 登记后再写前后端。前端禁止临时拼后端不存在的字段。
 - 新增页面：在 `layout/menu.js` 加二级菜单项 + 在 `router/index.js` 的 `implemented` 映射挂组件（路由自动生成）。
 

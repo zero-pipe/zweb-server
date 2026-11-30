@@ -7,14 +7,16 @@
  * - id = 权限码，后续接入 RDAC 时按此过滤（见 utils/permission）。
  *
  * 能力域映射（对应 CLAUDE.md 业务切片）：
- * - app     应用：地图 / 分屏 / 报警 / 事件
- * - access  A 接入：设备 / 通道 / 插件 / 国标
+ * - app     应用：地图 / 报警 / 事件
+ * - access  A 接入：设备 / 国标
  * - media   E 媒体：媒体节点 / 会话
  * - storage E 存储：基础设施 / 录制计划 / 云端录像
  * - org     C 目录：行政区划 / 业务分组
- * - ops     G 运维：资源监控 / 日志 / 鉴权
+ * - ops     G 运维：接入鉴权 / 数据字典
  * - user    G 用户：用户 / 角色
- * - config  G 配置：数据字典
+ *
+ * 已移除（不再迁回）：分屏监控 /live、插件管理 /plugins、资源监控 /dashboard、
+ * 历史日志、实时日志、系统配置一级（数据字典并入运维）。
  */
 export const primaryMenus = [
   {
@@ -23,7 +25,6 @@ export const primaryMenus = [
     icon: 'el-icon-monitor',
     children: [
       { title: '电子地图', path: '/map', icon: 'el-icon-location' },
-      { title: '分屏监控', path: '/live', icon: 'el-icon-video-camera' },
       { title: '报警管理', path: '/alarm', icon: 'el-icon-bell' },
       { title: '事件中心', path: '/events', icon: 'el-icon-document' }
     ]
@@ -34,7 +35,6 @@ export const primaryMenus = [
     icon: 'el-icon-connection',
     children: [
       { title: '设备接入', path: '/devices', icon: 'el-icon-cpu' },
-      { title: '插件管理', path: '/plugins', icon: 'el-icon-box' },
       { title: '国标配置', path: '/gbConfig', icon: 'el-icon-set-up' }
     ]
   },
@@ -71,10 +71,8 @@ export const primaryMenus = [
     title: '运维管理',
     icon: 'el-icon-s-tools',
     children: [
-      { title: '资源监控', path: '/dashboard', icon: 'el-icon-odometer' },
       { title: '接入鉴权', path: '/accessToken', icon: 'el-icon-key' },
-      { title: '历史日志', path: '/operations/historyLog', icon: 'el-icon-tickets' },
-      { title: '实时日志', path: '/operations/realLog', icon: 'el-icon-monitor' }
+      { title: '数据字典', path: '/dict', icon: 'el-icon-collection' }
     ]
   },
   {
@@ -84,14 +82,6 @@ export const primaryMenus = [
     children: [
       { title: '用户列表', path: '/user', icon: 'el-icon-user-solid' },
       { title: '角色管理', path: '/role', icon: 'el-icon-s-check' }
-    ]
-  },
-  {
-    id: 'config',
-    title: '系统配置',
-    icon: 'el-icon-setting',
-    children: [
-      { title: '数据字典', path: '/dict', icon: 'el-icon-collection' }
     ]
   }
 ]

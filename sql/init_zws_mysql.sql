@@ -199,14 +199,148 @@ CREATE TABLE `zws_capability`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='通道实例能力（三态制约操作：supported∩configured∩available）';
 
--- 协议能力矩阵种子：本期 gb28181/onvif 都做 登录认证/事件订阅/心跳/预览/云台，不做录像查询/回放/预置位。
+-- 协议能力矩阵种子：本期 gb28181/onvif 实现 预览/事件订阅/云台/预置位。
+-- 云台与预置位供客户端播放器使用，web 播放器不接入。不做录像查询/回放。
 INSERT INTO `zws_protocol_operation` (`protocol`, `operation`, `label`, `enabled`, `update_time`) VALUES
 ('gb28181', 'play',    '预览',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
-('gb28181', 'ptz',     '云台',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('gb28181', 'event',   '事件订阅', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('gb28181', 'ptz',     '云台',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('gb28181', 'preset',  '预置位',  1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('onvif',   'play',    '预览',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('onvif',   'event',   '事件订阅', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('onvif',   'ptz',     '云台',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
-('onvif',   'event',   '事件订阅', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+('onvif',   'preset',  '预置位',  1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+
+-- ===========================================================================
+-- D. 事件与报警 —— 事件类型 / 事件信封 / 报警投影 / 事件来源 / 订阅状态
+--    （批次 3/4 起由 gb28181 / onvif 驱动写入）
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_event_type`;
+CREATE TABLE `zws_event_type`
+(
+    `code`           VARCHAR(64)  NOT NULL PRIMARY KEY COMMENT '事件类型码',
+    `name`           VARCHAR(128) NOT NULL DEFAULT '' COMMENT '显示名',
+    `category`       VARCHAR(32)  DEFAULT NULL COMMENT 'alarm/info',
+    `severity`       VARCHAR(32)  DEFAULT NULL COMMENT 'critical/major/warning/info',
+    `alarm_eligible` TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否投影为报警',
+    `requires_video` TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否需视频',
+    `sort`           INT          NOT NULL DEFAULT 0 COMMENT '排序',
+    `enabled`        TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '是否启用',
+    `create_time`    VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`    VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间'
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='事件类型（静态注册表）';
+
+DROP TABLE IF EXISTS `zws_event`;
+CREATE TABLE `zws_event`
+(
+    `id`                    BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `event_id`              VARCHAR(64)  NOT NULL COMMENT '外部事件号（幂等去重）',
+    `device_id`             BIGINT       NOT NULL COMMENT '设备',
+    `channel_id`            BIGINT       DEFAULT NULL COMMENT '通道（可空）',
+    `event_type`            VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '事件类型码（可为未注册值）',
+    `severity`              VARCHAR(16)  NOT NULL DEFAULT '' COMMENT '级别',
+    `status`                VARCHAR(16)  NOT NULL DEFAULT 'new' COMMENT 'new/handled/ignored',
+    `occurred_at`           BIGINT       NOT NULL DEFAULT 0 COMMENT '发生时间(unix ms)',
+    `received_at`           BIGINT       NOT NULL DEFAULT 0 COMMENT '接收时间(unix ms)',
+    `device_internal_code`  VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '设备内码（冗余检索）',
+    `channel_internal_code` VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '通道内码（冗余检索）',
+    `bbox_json`             TEXT COMMENT '目标框',
+    `image_url`             VARCHAR(1024) DEFAULT NULL COMMENT '图片地址',
+    `raw_json`              LONGTEXT COMMENT '原始报文',
+    `source`                VARCHAR(16)  NOT NULL DEFAULT '' COMMENT 'gb28181/onvif',
+    `create_time`           VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_event_id` (`event_id`),
+    KEY `idx_event_device_time` (`device_id`, `occurred_at`),
+    KEY `idx_event_channel_time` (`channel_id`, `occurred_at`),
+    KEY `idx_event_type_time` (`event_type`, `occurred_at`),
+    CONSTRAINT `fk_event_device` FOREIGN KEY (`device_id`) REFERENCES `zws_device` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_event_channel` FOREIGN KEY (`channel_id`) REFERENCES `zws_channel` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='事件（统一信封）';
+
+DROP TABLE IF EXISTS `zws_alarm`;
+CREATE TABLE `zws_alarm`
+(
+    `id`                    BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `event_id`              VARCHAR(64) NOT NULL COMMENT '关联事件号',
+    `device_id`             BIGINT      NOT NULL COMMENT '设备',
+    `channel_id`            BIGINT      DEFAULT NULL COMMENT '通道',
+    `alarm_code`            VARCHAR(64) NOT NULL DEFAULT '' COMMENT '事件类型码',
+    `severity`              VARCHAR(32) DEFAULT NULL COMMENT '级别',
+    `alarm_time`            BIGINT      NOT NULL DEFAULT 0 COMMENT '发生时间(unix ms)',
+    `device_internal_code`  VARCHAR(64) NOT NULL DEFAULT '' COMMENT '设备内码',
+    `channel_internal_code` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '通道内码',
+    `longitude`             DECIMAL(10, 7) DEFAULT NULL COMMENT '经度',
+    `latitude`              DECIMAL(10, 7) DEFAULT NULL COMMENT '纬度',
+    `bbox_json`             TEXT COMMENT '目标框',
+    `status`                VARCHAR(32) NOT NULL DEFAULT 'unhandled' COMMENT 'unhandled/handled/ignored',
+    `handled_by`            VARCHAR(128) DEFAULT NULL COMMENT '处置人',
+    `handled_at`            BIGINT      DEFAULT NULL COMMENT '处置时间(unix ms)',
+    `remark`                VARCHAR(255) DEFAULT NULL COMMENT '备注',
+    `create_time`           VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_alarm_event` (`event_id`),
+    KEY `idx_alarm_time` (`alarm_time`),
+    KEY `idx_alarm_status` (`status`),
+    KEY `idx_alarm_device` (`device_id`),
+    CONSTRAINT `fk_alarm_event` FOREIGN KEY (`event_id`) REFERENCES `zws_event` (`event_id`) ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='报警（事件投影 + 处置状态）';
+
+DROP TABLE IF EXISTS `zws_event_source`;
+CREATE TABLE `zws_event_source`
+(
+    `id`           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `device_id`    BIGINT       NOT NULL COMMENT '设备',
+    `channel_id`   BIGINT       DEFAULT NULL COMMENT '通道（可空）',
+    `kind`         VARCHAR(32)  DEFAULT NULL COMMENT 'gb_alarm/onvif_pullpoint',
+    `external_key` VARCHAR(255) DEFAULT NULL COMMENT '协议侧标识',
+    `enabled`      TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否启用',
+    `config_json`  TEXT COMMENT '配置',
+    `create_time`  VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time`  VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_evsrc_device` (`device_id`),
+    CONSTRAINT `fk_evsrc_device` FOREIGN KEY (`device_id`) REFERENCES `zws_device` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_evsrc_channel` FOREIGN KEY (`channel_id`) REFERENCES `zws_channel` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='事件来源';
+
+DROP TABLE IF EXISTS `zws_event_subscription`;
+CREATE TABLE `zws_event_subscription`
+(
+    `id`          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `device_id`   BIGINT      NOT NULL COMMENT '设备',
+    `protocol`    VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'gb28181/onvif',
+    `kind`        VARCHAR(32) NOT NULL COMMENT 'catalog/mobile_position/alarm/event',
+    `enabled`     TINYINT(1)  NOT NULL DEFAULT 0 COMMENT '是否启用订阅',
+    `cycle_sec`   INT         NOT NULL DEFAULT 60 COMMENT '订阅周期/刷新(s)',
+    `interval_sec` INT        NOT NULL DEFAULT 0 COMMENT '上报间隔(s)',
+    `remote_id`   VARCHAR(128) DEFAULT NULL COMMENT '协议侧订阅标识',
+    `status`      VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'active/ended/expired/error',
+    `last_error`  VARCHAR(500) DEFAULT NULL COMMENT '最近错误',
+    `last_notify` BIGINT      NOT NULL DEFAULT 0 COMMENT '最近通知(unix ms)',
+    `expire_at`   BIGINT      NOT NULL DEFAULT 0 COMMENT '过期(unix ms)',
+    `create_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_sub_device_kind` (`device_id`, `kind`),
+    KEY `idx_evsub_device` (`device_id`),
+    CONSTRAINT `fk_evsub_device` FOREIGN KEY (`device_id`) REFERENCES `zws_device` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='事件订阅/布防状态';
+
+INSERT INTO `zws_event_type` (`code`, `name`, `category`, `severity`, `alarm_eligible`, `requires_video`, `sort`, `enabled`, `create_time`, `update_time`) VALUES
+('motion',         '移动侦测',   'alarm', 'warning', 1, 0, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('line_crossing',  '越界侦测',   'alarm', 'major',   1, 1, 2, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('intrusion',      '区域入侵',   'alarm', 'major',   1, 1, 3, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('loitering',      '徘徊',       'alarm', 'major',   1, 1, 4, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('video_loss',     '视频丢失',   'alarm', 'major',   1, 0, 5, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('tamper',         '遮挡/破坏',  'alarm', 'major',   1, 1, 6, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('audio_abnormal', '音频异常',   'alarm', 'warning', 1, 0, 7, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
 
 -- ===========================================================================
 -- G. 国标 SIP 配置（单行，id 固定 1）
@@ -229,3 +363,73 @@ CREATE TABLE `zws_gb_sip_config`
     `update_time`          VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间'
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='国标SIP配置';
+
+-- ===========================================================================
+-- G. 数据字典 —— 设备类型/通道类型/坐标系/厂商等可维护枚举
+--    builtin=1 的类型/项可停用不可删；用户可自行扩展。
+-- ===========================================================================
+
+DROP TABLE IF EXISTS `zws_dict_type`;
+CREATE TABLE `zws_dict_type`
+(
+    `id`          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `code`        VARCHAR(64) NOT NULL COMMENT '类型码 device_type/channel_type/coordinate_system/manufacturer',
+    `name`        VARCHAR(128) NOT NULL DEFAULT '' COMMENT '显示名',
+    `remark`      VARCHAR(255) DEFAULT NULL COMMENT '备注',
+    `builtin`     TINYINT(1)  NOT NULL DEFAULT 0 COMMENT '内置类型不可删',
+    `sort`        INT         NOT NULL DEFAULT 0 COMMENT '排序',
+    `create_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_dict_type_code` (`code`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='数据字典类型';
+
+DROP TABLE IF EXISTS `zws_dict_item`;
+CREATE TABLE `zws_dict_item`
+(
+    `id`          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `type_code`   VARCHAR(64) NOT NULL COMMENT '关联 zws_dict_type.code',
+    `value`       VARCHAR(64) NOT NULL COMMENT '存库值',
+    `label`       VARCHAR(128) NOT NULL DEFAULT '' COMMENT '显示文本',
+    `sort`        INT         NOT NULL DEFAULT 0 COMMENT '排序',
+    `enabled`     TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '是否启用',
+    `builtin`     TINYINT(1)  NOT NULL DEFAULT 0 COMMENT '内置项可停用不可删',
+    `remark`      VARCHAR(255) DEFAULT NULL COMMENT '备注',
+    `create_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
+    `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_dict_item` (`type_code`, `value`),
+    KEY `idx_dict_item_type` (`type_code`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='数据字典项';
+
+INSERT INTO `zws_dict_type` (`code`, `name`, `builtin`, `sort`, `create_time`, `update_time`) VALUES
+('device_type',       '设备类型', 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('channel_type',      '通道类型', 1, 2, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('coordinate_system', '坐标系',   1, 3, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('manufacturer',      '厂商',     1, 4, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+
+INSERT INTO `zws_dict_item` (`type_code`, `value`, `label`, `sort`, `enabled`, `builtin`, `create_time`, `update_time`) VALUES
+('device_type', 'bullet',          '枪机',    1, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'dome',            '半球',    2, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'ptz',             '球机',    3, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'remote_ptz',      '遥控枪机', 4, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'remote_dome',     '遥控半球', 5, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'multi_panorama',  '多目全景', 6, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'multi_split',     '多目分割', 7, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'other',           '其他',    99, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('channel_type', 'visible',        '可见光',  1, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('channel_type', 'thermal',        '热成像',  2, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('channel_type', 'infrared',       '红外',    3, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('channel_type', 'temperature',    '测温',    4, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('channel_type', 'other',          '其他',    99, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('coordinate_system', 'WGS84',     'WGS84',   1, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('coordinate_system', 'CGCS2000',  'CGCS2000', 2, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('coordinate_system', 'GCJ02',     'GCJ02',   3, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('coordinate_system', 'BD09',      'BD09',    4, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('manufacturer', 'hikvision',      '海康',    1, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('manufacturer', 'dahua',          '大华',    2, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('manufacturer', 'uniview',        '宇视',    3, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('manufacturer', 'huawei',         '华为',    4, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('manufacturer', 'other',          '其他',    99, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));

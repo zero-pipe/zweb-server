@@ -4,14 +4,20 @@ import store from '@/store'
 import Layout from '@/layout'
 import Login from '@/views/Login.vue'
 import PlaceholderPage from '@/views/PlaceholderPage.vue'
-import Dashboard from '@/views/dashboard/index.vue'
+import Devices from '@/views/devices/index.vue'
+import Events from '@/views/events/index.vue'
+import Alarm from '@/views/alarm/index.vue'
+import Dict from '@/views/dict/index.vue'
 import { primaryMenus } from '@/layout/menu'
 
 Vue.use(VueRouter)
 
 // 已实现页面组件映射（按 path）。未列出的菜单项 → PlaceholderPage。
 const implemented = {
-  '/dashboard': Dashboard
+  '/devices': Devices,
+  '/events': Events,
+  '/alarm': Alarm,
+  '/dict': Dict
 }
 
 // 由菜单规范自动生成业务子路由（二级菜单项 = 一个页面）。
@@ -55,10 +61,10 @@ const routes = [
   {
     path: '/',
     component: Layout,
-    redirect: '/dashboard',
+    redirect: '/devices',
     children: buildMenuRoutes()
   },
-  { path: '*', redirect: '/dashboard' }
+  { path: '*', redirect: '/devices' }
 ]
 
 const router = new VueRouter({
@@ -69,7 +75,7 @@ const router = new VueRouter({
 router.beforeEach((to, from, next) => {
   const isLogin = store.getters.isLogin
   if (to.meta.public) {
-    if (to.path === '/login' && isLogin) return next('/dashboard')
+    if (to.path === '/login' && isLogin) return next('/devices')
     return next()
   }
   if (!isLogin) {

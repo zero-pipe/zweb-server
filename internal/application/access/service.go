@@ -1,0 +1,483 @@
+// Package access 接入应用服务：实现 gbsip.Hooks（注册/心跳/目录/报警），
+// 并提供设备同步与订阅开关的用例。application 只依赖 domain/* 与 gbsip。
+package access
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"zweb-server/internal/domain/channel"
+	"zweb-server/internal/domain/device"
+	"zweb-server/internal/domain/event"
+	"zweb-server/internal/gbsip"
+)
+
+const timeLayout = "2006-01-02 15:04:05"
+
+var (
+	ErrDeviceNotFound = errors.New("设备不存在")
+	ErrNotGBDevice    = errors.New("仅 GB28181 设备支持该操作")
+	ErrBadSubKind     = errors.New("不支持的订阅类型")
+	ErrDeviceOffline  = errors.New("设备未在线，无法操作")
+	ErrSIPDisabled    = errors.New("GB28181 SIP 未启用")
+)
+
+// Sender 是 gbsip.Manager 的能力子集（便于测试替换）。
+type Sender interface {
+	SendCatalogQuery(deviceID string) error
+	Subscribe(deviceID, kind string, cycleSec, intervalSec int) error
+	Unsubscribe(deviceID, kind string) error
+	SendPTZ(deviceID, channelID, direction string, h, v, z int) error
+	SendPresetCmd(deviceID, channelID string, cmdCode, presetNo int) error
+	ListPresets(deviceID, channelID string) ([]gbsip.Preset, error)
+}
+
+// Service 接入服务。
+type Service struct {
+	devices  device.Repository
+	channels channel.Repository
+	events   event.Repository
+	sip      Sender
+	now      func() time.Time
+}
+
+func NewService(devices device.Repository, channels channel.Repository, events event.Repository, sip Sender) *Service {
+	return &Service{devices: devices, channels: channels, events: events, sip: sip, now: time.Now}
+}
+
+// ===== gbsip.Hooks 实现 =====
+
+func (s *Service) ResolvePassword(deviceID string) (string, bool, error) {
+	b, err := s.devices.GetBindingByExternal(device.ProtocolGB28181, deviceID)
+	if err != nil {
+		return "", false, err
+	}
+	if b == nil {
+		return "", false, nil
+	}
+	return passwordFromConfig(b.ConfigJSON), true, nil
+}
+
+func (s *Service) DeviceKnown(deviceID string) bool {
+	b, err := s.devices.GetBindingByExternal(device.ProtocolGB28181, deviceID)
+	return err == nil && b != nil
+}
+
+func (s *Service) OnRegister(deviceID, ip string, port int, transport string, expires int, callID string) error {
+	d, err := s.devices.GetDeviceByGBCode(deviceID)
+	if err != nil || d == nil {
+		return err
+	}
+	now := s.now()
+	_ = s.devices.SetOnline(d.ID, true, device.StatusOn)
+	_ = s.devices.SetBindingState(d.ID, fmt.Sprintf("%s:%d", ip, port), device.StatusOn, now.UnixMilli())
+	s.autoSubscribe(d)
+	return nil
+}
+
+func (s *Service) OnUnregister(deviceID string) error {
+	d, err := s.devices.GetDeviceByGBCode(deviceID)
+	if err != nil || d == nil {
+		return err
+	}
+	_ = s.devices.SetOnline(d.ID, false, device.StatusOff)
+	_ = s.devices.SetBindingState(d.ID, "", device.StatusOff, s.now().UnixMilli())
+	return nil
+}
+
+func (s *Service) OnKeepalive(deviceID, ip string, port int) error {
+	d, err := s.devices.GetDeviceByGBCode(deviceID)
+	if err != nil || d == nil {
+		return err
+	}
+	_ = s.devices.SetOnline(d.ID, true, device.StatusOn)
+	_ = s.devices.TouchLastSeen(d.ID, s.now().UnixMilli())
+	return nil
+}
+
+func (s *Service) OnCatalog(deviceID string, items []gbsip.CatalogItem, incremental bool) error {
+	d, err := s.devices.GetDeviceByGBCode(deviceID)
+	if err != nil || d == nil {
+		return err
+	}
+	now := s.now()
+	keep := make([]string, 0, len(items))
+	for i, it := range items {
+		if it.GBCode == "" {
+			continue
+		}
+		if strings.EqualFold(it.Event, "DEL") {
+			if ch, err := s.channels.GetChannelByExternalKey(d.ID, it.GBCode); err == nil && ch != nil {
+				_ = s.channels.DeleteChannel(ch.ID)
+			}
+			continue
+		}
+		keep = append(keep, it.GBCode)
+		existing, _ := s.channels.GetChannelByExternalKey(d.ID, it.GBCode)
+		internal := ""
+		if existing != nil {
+			internal = existing.InternalCode
+		}
+		if internal == "" {
+			internal = "C" + strings.ToUpper(strconv.FormatInt(now.UnixNano()+int64(i), 36))
+		}
+		online := strings.EqualFold(it.Status, "ON")
+		ch := &channel.Channel{
+			DeviceID:     d.ID,
+			InternalCode: internal,
+			GBCode:       it.GBCode,
+			ExternalKey:  it.GBCode,
+			Kind:         channel.KindVideoSensor,
+			Name:         firstNonEmpty(it.Name, it.GBCode),
+			Online:       online,
+			Status:       statusOf(online),
+			CreateTime:   now.Format(timeLayout),
+			UpdateTime:   now.Format(timeLayout),
+		}
+		saved, err := s.channels.UpsertChannel(ch)
+		if err != nil {
+			continue
+		}
+		ext := &channel.Ext{Enabled: true, PTZType: it.PTZType}
+		if it.Longitude != 0 {
+			lon := it.Longitude
+			ext.Longitude = &lon
+		}
+		if it.Latitude != 0 {
+			lat := it.Latitude
+			ext.Latitude = &lat
+		}
+		_ = s.channels.UpsertExt(saved.ID, ext)
+	}
+	if !incremental {
+		_ = s.channels.DeleteChannelsNotIn(d.ID, keep)
+	}
+	return nil
+}
+
+func (s *Service) OnDeviceInfo(deviceID string, info gbsip.DeviceInfo) error {
+	d, err := s.devices.GetDeviceByGBCode(deviceID)
+	if err != nil || d == nil {
+		return err
+	}
+	if info.Name != "" {
+		d.Name = info.Name
+	}
+	if info.Manufacturer != "" {
+		d.Manufacturer = info.Manufacturer
+	}
+	if info.Model != "" {
+		d.Model = info.Model
+	}
+	if info.Firmware != "" {
+		d.Firmware = info.Firmware
+	}
+	d.UpdateTime = s.now().Format(timeLayout)
+	return s.devices.UpdateDevice(d)
+}
+
+func (s *Service) OnAlarm(ev gbsip.AlarmEvent) error {
+	d, err := s.devices.GetDeviceByGBCode(ev.DeviceID)
+	if err != nil || d == nil {
+		return err
+	}
+	var ch *channel.Channel
+	var chID *int64
+	if ev.ChannelID != "" {
+		if c, err := s.channels.GetChannelByExternalKey(d.ID, ev.ChannelID); err == nil && c != nil {
+			ch = c
+			chID = &c.ID
+		}
+	}
+	now := s.now()
+	occurred := parseGBTime(ev.AlarmTime, now.UnixMilli())
+	etype := mapAlarmType(ev.AlarmType)
+	severity := mapPriority(ev.Priority)
+	eventID := fmt.Sprintf("gb-%s-%d-%d", ev.DeviceID, occurred, now.UnixNano()%1000000)
+	chCode := ""
+	if ch != nil {
+		chCode = ch.InternalCode
+	}
+	e := &event.Event{
+		EventID: eventID, DeviceID: d.ID, ChannelID: chID, EventType: etype, Severity: severity,
+		Status: event.EventNew, OccurredAt: occurred, ReceivedAt: now.UnixMilli(),
+		DeviceInternalCode: d.InternalCode, ChannelInternalCode: chCode,
+		Source: event.SourceGB28181, CreateTime: now.Format(timeLayout),
+	}
+	if err := s.events.SaveEvent(e); err != nil {
+		return err
+	}
+	alarm := &event.Alarm{
+		EventID: eventID, DeviceID: d.ID, ChannelID: chID, AlarmCode: etype, Severity: severity,
+		AlarmTime: occurred, DeviceInternalCode: d.InternalCode, ChannelInternalCode: chCode,
+		Status: event.AlarmUnhandled, CreateTime: now.Format(timeLayout),
+	}
+	if ev.Longitude != 0 {
+		lon := ev.Longitude
+		alarm.Longitude = &lon
+	}
+	if ev.Latitude != 0 {
+		lat := ev.Latitude
+		alarm.Latitude = &lat
+	}
+	return s.events.SaveAlarm(alarm)
+}
+
+func (s *Service) OnMobilePosition(deviceID, channelID string, pos gbsip.MobilePosition) error {
+	d, err := s.devices.GetDeviceByGBCode(deviceID)
+	if err != nil || d == nil || channelID == "" {
+		return err
+	}
+	ch, err := s.channels.GetChannelByExternalKey(d.ID, channelID)
+	if err != nil || ch == nil {
+		return err
+	}
+	ext, _ := s.channels.GetExt(ch.ID)
+	if ext == nil {
+		ext = &channel.Ext{Enabled: true}
+	}
+	if pos.Longitude != 0 {
+		lon := pos.Longitude
+		ext.Longitude = &lon
+	}
+	if pos.Latitude != 0 {
+		lat := pos.Latitude
+		ext.Latitude = &lat
+	}
+	return s.channels.UpsertExt(ch.ID, ext)
+}
+
+// ===== 业务用例（HTTP） =====
+
+// Sync 触发一次目录同步（GB 目录查询）。
+func (s *Service) Sync(ctx context.Context, deviceID int64) error {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return err
+	}
+	if s.sip == nil {
+		return ErrSIPDisabled
+	}
+	return s.sip.SendCatalogQuery(b.ExternalID)
+}
+
+// ListSubscriptions 某设备订阅状态。
+func (s *Service) ListSubscriptions(ctx context.Context, deviceID int64) ([]*event.Subscription, error) {
+	return s.events.ListSubscriptions(deviceID)
+}
+
+// SetSubscription 开启/关闭订阅。
+func (s *Service) SetSubscription(ctx context.Context, deviceID int64, kind string, enabled bool) (*event.Subscription, error) {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if !validSubKind(kind) {
+		return nil, ErrBadSubKind
+	}
+	if s.sip == nil {
+		return nil, ErrSIPDisabled
+	}
+	now := s.now()
+	sub := &event.Subscription{
+		DeviceID: deviceID, Protocol: device.ProtocolGB28181, Kind: kind,
+		Enabled: enabled, CycleSec: 60, IntervalSec: 0,
+		Status: event.SubStatusEnded, CreateTime: now.Format(timeLayout), UpdateTime: now.Format(timeLayout),
+	}
+	if kind == event.SubMobilePosition {
+		sub.IntervalSec = 5
+	}
+	if enabled {
+		if err := s.sip.Subscribe(b.ExternalID, kind, sub.CycleSec, sub.IntervalSec); err != nil {
+			sub.Status = event.SubStatusError
+			sub.LastError = err.Error()
+			_ = s.events.UpsertSubscription(sub)
+			return sub, err
+		}
+		sub.Status = event.SubStatusActive
+		sub.ExpireAt = now.Add(time.Duration(sub.CycleSec) * time.Second).UnixMilli()
+	} else {
+		_ = s.sip.Unsubscribe(b.ExternalID, kind)
+	}
+	if err := s.events.UpsertSubscription(sub); err != nil {
+		return nil, err
+	}
+	return s.events.GetSubscription(deviceID, kind)
+}
+
+// PTZ 云台控制（客户端播放器使用）。
+func (s *Service) PTZ(ctx context.Context, deviceID int64, channelID, direction string, h, v, z int) error {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return err
+	}
+	if s.sip == nil {
+		return ErrSIPDisabled
+	}
+	return s.sip.SendPTZ(b.ExternalID, channelID, direction, h, v, z)
+}
+
+// PresetSet/Goto/Remove 预置位（客户端播放器使用）。
+func (s *Service) PresetSet(ctx context.Context, deviceID int64, channelID string, presetNo int) error {
+	return s.presetCmd(deviceID, channelID, 0x81, presetNo)
+}
+func (s *Service) PresetGoto(ctx context.Context, deviceID int64, channelID string, presetNo int) error {
+	return s.presetCmd(deviceID, channelID, 0x82, presetNo)
+}
+func (s *Service) PresetRemove(ctx context.Context, deviceID int64, channelID string, presetNo int) error {
+	return s.presetCmd(deviceID, channelID, 0x83, presetNo)
+}
+
+// ListPresets 预置位列表。
+func (s *Service) ListPresets(ctx context.Context, deviceID int64, channelID string) ([]gbsip.Preset, error) {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if s.sip == nil {
+		return nil, ErrSIPDisabled
+	}
+	return s.sip.ListPresets(b.ExternalID, channelID)
+}
+
+func (s *Service) presetCmd(deviceID int64, channelID string, code, presetNo int) error {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return err
+	}
+	if s.sip == nil {
+		return ErrSIPDisabled
+	}
+	return s.sip.SendPresetCmd(b.ExternalID, channelID, code, presetNo)
+}
+
+// ===== 内部 =====
+
+func (s *Service) gbBinding(deviceID int64) (*device.Binding, error) {
+	d, err := s.devices.GetDevice(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, ErrDeviceNotFound
+	}
+	b, err := s.devices.GetBindingByDevice(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if b == nil || b.Protocol != device.ProtocolGB28181 {
+		return nil, ErrNotGBDevice
+	}
+	return b, nil
+}
+
+func (s *Service) autoSubscribe(d *device.Device) {
+	if s.sip == nil {
+		return
+	}
+	subs, err := s.events.ListSubscriptions(d.ID)
+	if err != nil {
+		return
+	}
+	b, err := s.devices.GetBindingByDevice(d.ID)
+	if err != nil || b == nil {
+		return
+	}
+	for _, sub := range subs {
+		if !sub.Enabled {
+			continue
+		}
+		if err := s.sip.Subscribe(b.ExternalID, sub.Kind, sub.CycleSec, sub.IntervalSec); err != nil {
+			sub.Status = event.SubStatusError
+			sub.LastError = err.Error()
+		} else {
+			sub.Status = event.SubStatusActive
+			sub.ExpireAt = s.now().Add(time.Duration(sub.CycleSec) * time.Second).UnixMilli()
+		}
+		sub.UpdateTime = s.now().Format(timeLayout)
+		_ = s.events.UpsertSubscription(sub)
+	}
+}
+
+func validSubKind(kind string) bool {
+	switch kind {
+	case event.SubCatalog, event.SubAlarm, event.SubMobilePosition, event.SubEvent:
+		return true
+	}
+	return false
+}
+
+func passwordFromConfig(cfgJSON string) string {
+	if strings.TrimSpace(cfgJSON) == "" {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(cfgJSON), &m); err != nil {
+		return ""
+	}
+	if v, ok := m["password"].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func parseGBTime(v string, fallback int64) int64 {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fallback
+	}
+	layouts := []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05", time.RFC3339}
+	for _, l := range layouts {
+		if t, err := time.ParseInLocation(l, v, time.Local); err == nil {
+			return t.UnixMilli()
+		}
+	}
+	return fallback
+}
+
+func mapAlarmType(t int) string {
+	switch t {
+	case 1:
+		return "motion"
+	case 5:
+		return "video_loss"
+	case 6:
+		return "tamper"
+	default:
+		return "alarm"
+	}
+}
+
+func mapPriority(p string) string {
+	switch strings.TrimSpace(p) {
+	case "1":
+		return "critical"
+	case "2":
+		return "major"
+	case "3":
+		return "warning"
+	case "4":
+		return "info"
+	default:
+		return "major"
+	}
+}
+
+func statusOf(online bool) string {
+	if online {
+		return channel.StatusOn
+	}
+	return channel.StatusOff
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}

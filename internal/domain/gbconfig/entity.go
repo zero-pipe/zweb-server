@@ -1,0 +1,22 @@
+// Package gbconfig 国标 SIP 平台配置（切片 G，单行）。
+package gbconfig
+
+// Config 平台 SIP 身份配置。
+type Config struct {
+	IP                 string `json:"ip"`
+	Port               int    `json:"port"`
+	Domain             string `json:"domain"`
+	DeviceID           string `json:"deviceId"`
+	Password           string `json:"-"`
+	Alarm              bool   `json:"alarm"`
+	RequirePreRegister bool   `json:"requirePreRegister"`
+	Transport          string `json:"transport"`
+	StreamMode         string `json:"streamMode"`
+}
+
+// Repository 配置仓储。
+type Repository interface {
+	// Get 读取单行配置；不存在返回 (nil, nil)。
+	Get() (*Config, error)
+	Update(c *Config) error
+}

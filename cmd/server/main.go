@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -8,8 +9,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	accessapp "zweb-server/internal/application/access"
 	"zweb-server/internal/application/auth"
+	channelapp "zweb-server/internal/application/channel"
+	deviceapp "zweb-server/internal/application/device"
+	dictapp "zweb-server/internal/application/dict"
+	eventapp "zweb-server/internal/application/event"
 	"zweb-server/internal/config"
+	"zweb-server/internal/gbsip"
 	"zweb-server/internal/infrastructure/persistence"
 	"zweb-server/internal/infrastructure/token"
 	httpiface "zweb-server/internal/interfaces/http"
@@ -37,7 +44,55 @@ func main() {
 	authSvc := auth.NewService(userRepo, issuer, time.Duration(cfg.JWT.ExpireHours)*time.Hour)
 	authHandler := handler.NewAuthHandler(authSvc)
 
-	r := httpiface.NewRouter(authHandler, issuer)
+	deviceRepo := persistence.NewDeviceRepository(db)
+	channelRepo := persistence.NewChannelRepository(db)
+	dictRepo := persistence.NewDictRepository(db)
+	eventRepo := persistence.NewEventRepository(db)
+	gbCfgRepo := persistence.NewGBConfigRepository(db)
+
+	// GB28181 SIP 服务器（读 zws_gb_sip_config；配置不全则跳过）。
+	var sender accessapp.Sender
+	var sipMgr *gbsip.Manager
+	if gbCfg, err := gbCfgRepo.Get(); err != nil {
+		log.Printf("读取国标 SIP 配置失败: %v", err)
+	} else if gbCfg != nil && gbCfg.DeviceID != "" && gbCfg.Port > 0 {
+		mgr, err := gbsip.New(gbsip.Config{
+			ID:                 gbCfg.DeviceID,
+			Domain:             gbCfg.Domain,
+			Password:           gbCfg.Password,
+			IP:                 gbCfg.IP,
+			Port:               gbCfg.Port,
+			RequirePreRegister: gbCfg.RequirePreRegister,
+		})
+		if err != nil {
+			log.Printf("SIP 服务器初始化失败: %v", err)
+		} else {
+			sipMgr = mgr
+			sender = mgr
+		}
+	} else {
+		log.Printf("跳过 GB28181 SIP：zws_gb_sip_config 未配置")
+	}
+
+	accessSvc := accessapp.NewService(deviceRepo, channelRepo, eventRepo, sender)
+	if sipMgr != nil {
+		sipMgr.SetHooks(accessSvc)
+		go func() {
+			if err := sipMgr.Start(context.Background()); err != nil {
+				log.Printf("SIP 监听失败: %v", err)
+			}
+		}()
+		log.Printf("GB28181 SIP 已启动: %s (ID=%s)", sipMgr.LocalIP(), sipMgr.Config().ID)
+	}
+	eventSvc := eventapp.NewService(eventRepo)
+
+	deviceHandler := handler.NewDeviceHandler(deviceapp.NewService(deviceRepo))
+	channelHandler := handler.NewChannelHandler(channelapp.NewService(channelRepo))
+	dictHandler := handler.NewDictHandler(dictapp.NewService(dictRepo))
+	accessHandler := handler.NewAccessHandler(accessSvc)
+	eventHandler := handler.NewEventHandler(eventSvc)
+
+	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, issuer)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("zws-web-base 启动于 %s", addr)

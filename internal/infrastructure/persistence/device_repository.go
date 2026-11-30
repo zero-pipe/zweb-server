@@ -121,13 +121,21 @@ func (r *DeviceRepository) GetDeviceByInternalCode(code string) (*device.Device,
 	return toDevice(&m), nil
 }
 
-func (r *DeviceRepository) ListDevices(page, count int, query, protocol string) ([]*device.Summary, int64, error) {
+func (r *DeviceRepository) ListDevices(page, count int, query, protocol, status, deviceType string) ([]*device.Summary, int64, error) {
 	q := r.db.Table("zws_device AS d")
 	if query != "" {
 		q = q.Where("d.name LIKE ? OR d.gb_code LIKE ? OR d.internal_code LIKE ?", "%"+query+"%", "%"+query+"%", "%"+query+"%")
 	}
 	if protocol != "" {
 		q = q.Joins("JOIN zws_access_binding AS b ON b.device_id = d.id").Where("b.protocol = ?", protocol)
+	}
+	if status == "online" {
+		q = q.Where("d.online = ?", true)
+	} else if status == "offline" {
+		q = q.Where("d.online = ?", false)
+	}
+	if deviceType != "" {
+		q = q.Where("d.device_type = ?", deviceType)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -245,6 +253,15 @@ func (r *DeviceRepository) GetBindingByExternal(protocol, externalID string) (*d
 
 func (r *DeviceRepository) TouchLastSeen(deviceID int64, ts int64) error {
 	return r.db.Model(&model.AccessBinding{}).Where("device_id = ?", deviceID).Update("last_seen", ts).Error
+}
+
+// SetBindingState 更新绑定地址/状态/最近心跳。
+func (r *DeviceRepository) SetBindingState(deviceID int64, endpoint, status string, lastSeen int64) error {
+	updates := map[string]any{"status": status, "last_seen": lastSeen}
+	if endpoint != "" {
+		updates["endpoint"] = endpoint
+	}
+	return r.db.Model(&model.AccessBinding{}).Where("device_id = ?", deviceID).Updates(updates).Error
 }
 
 // --- 扩展 ---

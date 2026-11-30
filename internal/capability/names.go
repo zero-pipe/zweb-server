@@ -3,16 +3,15 @@
 package capability
 
 // 操作标识（与 zws_protocol_operation.operation、zws_capability.operation 对齐）。
-// 本期 gb28181/onvif 只实现：预览/云台/事件订阅。预置位、录像查询、回放本期不做。
+// 本期 gb28181/onvif 实现：预览 / 事件订阅 / 云台（控制 + 预置位）。
+// 云台/预置位供**客户端播放器**使用，web 播放器不接入。
+// 录像查询、回放本期不做。
 const (
-	OpPlay     = "play"     // 实时预览
-	OpPTZ      = "ptz"      // 云台控制
-	OpEvent    = "event"    // 事件订阅
-	OpPreset   = "preset"   // 预置位（本期不实现）
-	OpRecord   = "record"   // 录像查询（本期不实现）
-	OpPlayback = "playback" // 回放（本期不实现）
-	OpSnapshot = "snapshot" // 抓图（本期不实现）
+	OpPlay   = "play"   // 实时预览
+	OpEvent  = "event"  // 事件订阅
+	OpPTZ    = "ptz"    // 云台控制
+	OpPreset = "preset" // 预置位
 )
 
-// AllOps 全部操作标识（用于展示/校验）。
-var AllOps = []string{OpPlay, OpPTZ, OpEvent, OpPreset, OpRecord, OpPlayback, OpSnapshot}
+// AllOps 全部在册操作标识（用于展示/校验）。
+var AllOps = []string{OpPlay, OpEvent, OpPTZ, OpPreset}

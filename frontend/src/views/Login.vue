@@ -109,7 +109,7 @@ export default {
         login(this.loginForm)
           .then((data) => {
             this.$store.commit('setAuth', { token: data.token, user: data.user })
-            this.$router.push({ path: this.redirect || '/dashboard' })
+            this.$router.push({ path: this.redirect || '/devices' })
           })
           .catch((error) => {
             this.$message({ showClose: true, message: error.message || '登录失败', type: 'error' })

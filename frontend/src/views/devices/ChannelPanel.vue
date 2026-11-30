@@ -1,0 +1,198 @@
+<template>
+  <div class="app-container">
+    <div class="app-card">
+      <div class="head">
+        <el-page-header :content="'通道列表 · ' + (device.name || '')" @back="$emit('back')" />
+        <el-tag size="small" effect="plain">{{ protocolLabel }}</el-tag>
+      </div>
+
+      <el-form :inline="true" size="small" class="toolbar">
+        <el-form-item>
+          <el-input
+            v-model="query"
+            style="width: 220px"
+            placeholder="通道名称 / 编码"
+            prefix-icon="el-icon-search"
+            clearable
+            @keyup.enter.native="reload"
+            @clear="reload"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button icon="el-icon-refresh-right" :loading="loading" @click="loadList">刷新</el-button>
+        </el-form-item>
+      </el-form>
+
+      <el-table v-loading="loading" :data="list" size="small" border empty-text="该设备暂未同步到通道">
+        <el-table-column label="通道号" width="80" align="center">
+          <template v-slot:default="{ $index }">{{ (page - 1) * count + $index + 1 }}</template>
+        </el-table-column>
+        <el-table-column label="通道名称" min-width="180">
+          <template v-slot:default="{ row }">
+            <el-input v-model="row.name" size="mini" maxlength="64" />
+          </template>
+        </el-table-column>
+        <el-table-column label="通道类型" width="150">
+          <template v-slot:default="{ row }">
+            <el-select v-model="row.channelType" size="mini" clearable placeholder="未设">
+              <el-option v-for="it in channelTypeOptions" :key="it.value" :label="it.label" :value="it.value" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="监视方位" width="140">
+          <template v-slot:default="{ row }">
+            <el-select v-model="row.direction" size="mini" clearable placeholder="未设">
+              <el-option v-for="o in directionOptions" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="种类" width="100">
+          <template v-slot:default="{ row }">{{ KIND_LABELS[row.kind] || row.kind }}</template>
+        </el-table-column>
+        <el-table-column prop="status" label="状态" width="80" />
+        <el-table-column label="编码" min-width="150" show-overflow-tooltip>
+          <template v-slot:default="{ row }">{{ row.gbCode || row.externalKey || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="160" fixed="right">
+          <template v-slot:default="{ row }">
+            <el-button type="text" size="small" @click="saveRow(row)">保存</el-button>
+            <el-tooltip content="预览在批次5开放（web 播放器只播放）" placement="top">
+              <el-button type="text" size="small" disabled>播放</el-button>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <el-pagination
+        class="pager"
+        layout="total, prev, pager, next"
+        :total="total"
+        :page-size="count"
+        :current-page.sync="page"
+        @current-change="loadList"
+      />
+    </div>
+  </div>
+</template>
+
+<script>
+import { listDeviceChannels } from '@/api/device'
+import { updateChannel } from '@/api/channel'
+import { getDictItems } from '@/utils/dict'
+
+const KIND_LABELS = {
+  video_sensor: '视频',
+  audio_input: '音频输入',
+  alarm_input: '报警输入',
+  metadata_source: '元数据'
+}
+
+const DIRECTION_OPTIONS = [
+  { value: 1, label: '东' }, { value: 2, label: '西' },
+  { value: 3, label: '南' }, { value: 4, label: '北' },
+  { value: 5, label: '东南' }, { value: 6, label: '东北' },
+  { value: 7, label: '西南' }, { value: 8, label: '西北' },
+  { value: 91, label: '左' }, { value: 92, label: '后' },
+  { value: 93, label: '前' }, { value: 94, label: '右' },
+  { value: 95, label: '左前' }, { value: 96, label: '右前' },
+  { value: 97, label: '左后' }, { value: 98, label: '右后' }
+]
+
+export default {
+  name: 'ChannelPanel',
+  props: {
+    device: { type: Object, default: () => ({}) }
+  },
+  data() {
+    return {
+      KIND_LABELS,
+      directionOptions: DIRECTION_OPTIONS,
+      loading: false,
+      list: [],
+      total: 0,
+      page: 1,
+      count: 15,
+      query: '',
+      channelTypeOptions: []
+    }
+  },
+  computed: {
+    protocolLabel() {
+      return { gb28181: 'GB28181', onvif: 'ONVIF' }[this.device.protocol] || '—'
+    }
+  },
+  watch: {
+    device() {
+      this.page = 1
+      this.list = []
+      this.loadList()
+    }
+  },
+  mounted() {
+    getDictItems('channel_type').then((items) => { this.channelTypeOptions = items })
+    this.loadList()
+  },
+  methods: {
+    reload() {
+      this.page = 1
+      this.loadList()
+    },
+    loadList() {
+      if (!this.device || !this.device.id) return
+      this.loading = true
+      listDeviceChannels(this.device.id, { page: this.page, count: this.count, query: this.query || undefined })
+        .then((data) => {
+          const rows = (data && data.list) || []
+          this.list = rows.map((d) => {
+            const c = d.channel || {}
+            const ext = d.ext || {}
+            return {
+              id: c.id,
+              name: c.name,
+              channelType: c.channelType,
+              kind: c.kind,
+              status: c.status,
+              gbCode: c.gbCode,
+              externalKey: c.externalKey,
+              direction: ext.direction || undefined
+            }
+          })
+          this.total = (data && data.total) || 0
+        })
+        .catch(() => {})
+        .finally(() => { this.loading = false })
+    },
+    saveRow(row) {
+      if (!(row.name || '').trim()) {
+        this.$message.warning('通道名称不能为空')
+        return
+      }
+      updateChannel(row.id, {
+        name: row.name.trim(),
+        channelType: row.channelType || '',
+        direction: row.direction == null ? 0 : Number(row.direction)
+      })
+        .then(() => this.$message.success('已保存'))
+        .catch(() => {})
+    }
+  }
+}
+</script>
+
+<style lang="scss" scoped>
+@import '@/styles/variables.scss';
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: $space3;
+  margin-bottom: $space3;
+}
+.toolbar {
+  margin-bottom: $space2;
+}
+.pager {
+  margin-top: $space4;
+  text-align: right;
+}
+</style>
