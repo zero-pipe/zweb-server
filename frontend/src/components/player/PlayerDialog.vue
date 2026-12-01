@@ -20,20 +20,17 @@
     </div>
 
     <div class="zpd-body">
-      <div class="zpd-stage" :class="{ 'is-live': playing }">
-        <!-- 浅色加载态：与整体浅色界面一致，避免"黑屏等待"的突兀感 -->
-        <div v-if="loading" class="zpd-loading">
-          <div class="zpd-ring">
-            <i class="el-icon-video-camera" />
+      <div class="zpd-stage" :class="{ 'is-live': firstFrame }">
+        <!-- 浅色加载态：只保留动画，出画前不露深色/黑帧 -->
+        <transition name="zpd-fade">
+          <div v-if="loading" class="zpd-loading">
+            <div class="zpd-ring">
+              <i class="el-icon-video-camera" />
+            </div>
+            <div class="zpd-bars"><span /><span /><span /></div>
           </div>
-          <div class="zpd-loading-title">{{ isVod ? '正在打开录像…' : '正在连接设备…' }}</div>
-          <div class="zpd-loading-sub">
-            {{ channel.name || (isVod ? '录像回放' : '实时预览') }}
-            <span>首次打开可能需要几秒</span>
-          </div>
-          <div class="zpd-bars"><span /><span /><span /></div>
-        </div>
-        <div v-else-if="error" class="zpd-error-card">
+        </transition>
+        <div v-if="!loading && error" class="zpd-error-card">
           <div class="zpd-error-icon"><i class="el-icon-warning-outline" /></div>
           <div class="zpd-error-title">暂时无法播放</div>
           <div class="zpd-error-msg">{{ error }}</div>
@@ -44,6 +41,7 @@
           :video-url="streamUrl"
           :show-button="true"
           @playStatusChange="onPlayStatus"
+          @playTimeChange="onFrame"
         />
       </div>
     </div>
@@ -78,7 +76,10 @@ export default {
       streamUrl: '',
       playing: false,
       awaitingFirstFrame: false,
+      // 首帧是否真的已渲染：出画前保持浅色加载态，避免"加载态→黑帧→画面"的闪烁。
+      firstFrame: false,
       startTimer: null,
+      firstFrameTimer: null,
       clock: localClock(),
       clockTimer: null,
       hbTimer: null
@@ -121,6 +122,8 @@ export default {
         this.playing = false
         this.loading = true
         this.awaitingFirstFrame = true
+        this.firstFrame = false
+        this.clearFirstFrameTimer()
         this.armStartTimeout()
         this.streamUrl = ''
         this.$nextTick(() => { this.streamUrl = val })
@@ -131,6 +134,7 @@ export default {
     this.stopClock()
     this.stopHeartbeat()
     this.clearStartTimeout()
+    this.clearFirstFrameTimer()
   },
   methods: {
     startClock() {
@@ -165,6 +169,8 @@ export default {
             this.streamUrl = url
             this.loading = true
             this.awaitingFirstFrame = true
+            this.firstFrame = false
+            this.clearFirstFrameTimer()
             this.armStartTimeout()
           }
         })
@@ -180,6 +186,8 @@ export default {
         this.playing = false
         this.loading = true
         this.awaitingFirstFrame = true
+        this.firstFrame = false
+        this.clearFirstFrameTimer()
         this.armStartTimeout()
         this.streamUrl = ''
         this.$nextTick(() => { this.streamUrl = this.directUrl })
@@ -191,6 +199,8 @@ export default {
       this.loading = true
       this.playing = false
       this.awaitingFirstFrame = true
+      this.firstFrame = false
+      this.clearFirstFrameTimer()
       this.armStartTimeout()
       startLive(this.channel.id, { role: this.channel.role || '' })
         .then((res) => {
@@ -214,6 +224,8 @@ export default {
         this.startTimer = null
         if (!this.visible || !this.awaitingFirstFrame) return
         this.awaitingFirstFrame = false
+        this.firstFrame = false
+        this.clearFirstFrameTimer()
         this.loading = false
         this.error = '设备暂未响应当前无画面，请重试'
       }, 25000)
@@ -224,13 +236,36 @@ export default {
         this.startTimer = null
       }
     },
+    clearFirstFrameTimer() {
+      if (this.firstFrameTimer) {
+        clearTimeout(this.firstFrameTimer)
+        this.firstFrameTimer = null
+      }
+    },
+    // 首帧已渲染：淡出加载态并切深色舞台。此时画面已在，不会闪黑。
+    revealFrame() {
+      this.clearFirstFrameTimer()
+      this.firstFrame = true
+      this.loading = false
+    },
+    onFrame() {
+      if (!this.firstFrame && this.playing) this.revealFrame()
+    },
     onPlayStatus(playing) {
       this.playing = playing
       if (playing) {
         this.awaitingFirstFrame = false
         this.clearStartTimeout()
         this.error = ''
-        this.loading = false
+        if (this.firstFrame) {
+          this.loading = false
+        } else {
+          // 正常由首帧 timeUpdate 收尾；兜底 1.2s，避免个别流不出时间戳时一直转圈。
+          this.clearFirstFrameTimer()
+          this.firstFrameTimer = setTimeout(() => {
+            if (this.playing && !this.firstFrame) this.revealFrame()
+          }, 1200)
+        }
       } else if (!this.awaitingFirstFrame) {
         // 用户主动暂停/停止：退出加载态；重建引擎过程中的 pause 不算（仍在等首帧）。
         this.loading = false
@@ -238,7 +273,9 @@ export default {
     },
     onClosed() {
       this.clearStartTimeout()
+      this.clearFirstFrameTimer()
       this.awaitingFirstFrame = false
+      this.firstFrame = false
       this.stopHeartbeat()
       if (!this.isVod && this.channel && this.channel.id) {
         stopLive(this.channel.id, { role: this.channel.role || '' }).catch(() => {})
@@ -345,12 +382,23 @@ export default {
   }
   .zpd-stage .jessibuca-container { border-radius: 12px; }
 
-  // 浅色加载态：品牌色旋转环 + 设备名 + 呼吸条，替代深色遮罩转圈
+  // 首帧出现前隐藏视频层：加载动画下方不露黑帧，出画时再淡入。
+  .zpd-stage video,
+  .zpd-stage canvas {
+    opacity: 1;
+    transition: opacity 0.18s ease;
+  }
+  .zpd-stage:not(.is-live) video,
+  .zpd-stage:not(.is-live) canvas {
+    opacity: 0;
+  }
+
+  // 浅色加载态：只有品牌色旋转环 + 呼吸条，不出现任何文字
   .zpd-loading {
     position: absolute; inset: 0; z-index: 2;
     display: flex; flex-direction: column;
     align-items: center; justify-content: center;
-    gap: 10px;
+    gap: 14px;
     background: transparent;
     line-height: 1.5;
     .zpd-ring {
@@ -372,18 +420,8 @@ export default {
         animation: zpd-spin 1.1s linear infinite;
       }
     }
-    .zpd-loading-title {
-      margin-top: 6px;
-      font-size: 15px; font-weight: 600; color: $playerLoadingText;
-    }
-    .zpd-loading-sub {
-      font-size: 12px; color: $playerLoadingHint;
-      max-width: 70%;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      span { margin-left: 8px; opacity: 0.75; }
-    }
     .zpd-bars {
-      display: flex; gap: 5px; margin-top: 8px;
+      display: flex; gap: 5px;
       span {
         width: 22px; height: 4px; border-radius: 2px;
         background: $playerRing; opacity: 0.25;
@@ -415,6 +453,16 @@ export default {
     }
     .el-button { margin-top: 6px; }
   }
+}
+
+// 加载态淡出，避免与首帧画面之间出现硬切
+.zpd-fade-enter-active,
+.zpd-fade-leave-active {
+  transition: opacity 0.22s ease;
+}
+.zpd-fade-enter,
+.zpd-fade-leave-to {
+  opacity: 0;
 }
 
 @keyframes zpd-spin {

@@ -728,7 +728,7 @@ erDiagram
   - 结构：`index.js` 用 `Vue.observable` 维护唯一播放状态并注册为插件（`main.js` 中 `Vue.use`）；`PlayerHost.vue` 只挂一次（`layout/components/AppMain.vue`），负责把状态绑定到 `PlayerDialog`；`PlayerDialog.vue` 是唯一弹窗；`Jessibuca.vue` 是唯一播放引擎。
   - 页面**不得**再自带 `PlayerDialog`/播放状态（历史上各页各持一份，切换页面会丢弹窗、关不干净流）。
   - 弹窗已打开时可换通道（全局模块覆盖同一弹窗）：先 `live/stop` 旧通道，再起新流；换地址/换实例必须重建播放引擎（同一引擎直接 `play(newUrl)` 会留下“有数据无解码”的假死 MSE）。
-  - **加载态必须浅色**：与整体浅色界面一致（品牌色旋转环 + 设备名 + 呼吸条），**出首帧前一直保持加载态**；出画后舞台才切深色（`.is-live`）。25s 未出画转错误卡片（可重试），不得无限转圈，也不得在地址拿到就把加载态收掉。
+  - **加载态必须浅色**：与整体浅色界面一致（品牌色旋转环 + 呼吸条，**只放动画、不放任何文字**），**出首帧前一直保持加载态**；首帧渲染后加载态淡出、舞台才切深色（`.is-live`），视频层在首帧前隐藏，杜绝“加载动画 → 黑帧 → 画面”的闪烁。25s 未出画转错误卡片（可重试），不得无限转圈，也不得在地址拿到就把加载态收掉。
 - **地图模块** `frontend/src/components/map/`
   - `MapCanvas.vue`：可复用 OpenLayers 画布。props `devices / selectedId / typeLabels / center / zoom`；emit `marker-click`；方法 `focus(dev) / fitAll() / setView(center, zoom) / getCenter() / getZoom() / updateSize()`；内置悬浮信息卡（名称/编号/类型/通道数/状态）。只负责打点与交互，**不做取流与页面布局**。
   - `/map` 页面组合“左侧目录树 + 工具栏 + 图例 + `MapCanvas`”，点位点击后自行取通道并调 `this.$player.open`。
@@ -1041,7 +1041,7 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 > 依赖：在线媒体节点（ZMS）、GB28181 设备在线、`gb_sip_config` 已配置。
 
 - 组件：`index.js`（`$player` 插件 + 状态）+ `PlayerHost.vue`（挂在 AppMain）+ `PlayerDialog.vue`（唯一弹窗）+ `Jessibuca.vue`（唯一引擎）。页面不得自带弹窗/播放状态。
-- 弹窗头：LIVE/IDLE 状态 + 通道名 + 码率；播放区 16:9，**浅色加载态**（品牌色旋转环 + 进度条 + 提示文案）持续到首帧出画，之后舞台切深色；错误态为浅色卡片（说明 + 重新连接）。
+- 弹窗头：LIVE/IDLE 状态 + 通道名 + 码率；播放区 16:9，**浅色加载态**（品牌色旋转环 + 呼吸条，纯动画无文字）持续到首帧渲染，随后淡出并切深色舞台；错误态为浅色卡片（说明 + 重新连接）。
 - 弹窗已打开时可换通道/换片段：先停旧直播会话，再重建播放引擎起新流；地址切换不得复用旧 MSE 实例。
 
 **/mediaSession 媒体会话（排障）**
