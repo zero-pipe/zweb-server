@@ -27,6 +27,7 @@ func NewRouter(
 	userHandler *handler.UserHandler,
 	roleHandler *handler.RoleHandler,
 	accessTokenHandler *handler.AccessTokenHandler,
+	clientHandler *handler.ClientHandler,
 	issuer *token.Issuer,
 ) *gin.Engine {
 	r := gin.New()
@@ -50,11 +51,32 @@ func NewRouter(
 		{
 			auth.POST("/login", authHandler.Login)
 			auth.GET("/profile", middleware.Auth(issuer), authHandler.Profile)
+			auth.POST("/logout", middleware.Auth(issuer), authHandler.Logout)
 		}
 
 		api := v1.Group("")
 		api.Use(middleware.Auth(issuer))
 		{
+			// 桌面客户端 API（契约见 api/openapi.json）。
+			client := api.Group("/client")
+			{
+				client.GET("/catalog/children", clientHandler.CatalogChildren)
+				chans := client.Group("/channels/:channelId")
+				{
+					chans.POST("/live/start", clientHandler.LiveStart)
+					chans.POST("/live/heartbeat", clientHandler.LiveHeartbeat)
+					chans.POST("/live/stop", clientHandler.LiveStop)
+					chans.POST("/ptz", clientHandler.PTZ)
+					chans.GET("/presets", clientHandler.PresetList)
+					chans.POST("/presets", clientHandler.PresetSave)
+					chans.POST("/presets/:presetId/goto", clientHandler.PresetGoto)
+					chans.DELETE("/presets/:presetId", clientHandler.PresetDelete)
+					chans.GET("/playback/segments", clientHandler.PlaybackSegments)
+					chans.POST("/playback/start", clientHandler.PlaybackStart)
+					chans.POST("/playback/stop", clientHandler.PlaybackStop)
+				}
+			}
+
 			devices := api.Group("/devices")
 			{
 				devices.GET("", deviceHandler.List)

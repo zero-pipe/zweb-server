@@ -53,3 +53,8 @@ func (h *AuthHandler) Profile(c *gin.Context) {
 	}
 	response.OK(c, view)
 }
+
+// Logout POST /api/v1/auth/logout  JWT 无状态：客户端本地清 token 即可，服务端幂等确认。
+func (h *AuthHandler) Logout(c *gin.Context) {
+	response.OK(c, gin.H{"ok": true})
+}

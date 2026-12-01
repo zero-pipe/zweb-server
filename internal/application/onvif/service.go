@@ -61,6 +61,12 @@ type Profile struct {
 	HasPTZ           bool
 }
 
+// Preset ONVIF 预置位（PTZ service）。
+type Preset struct {
+	ID   string // preset token
+	Name string
+}
+
 // Notification 一条 PullPoint 事件通知（已归一化）。
 type Notification struct {
 	Topic       string
@@ -78,6 +84,19 @@ type Client interface {
 	Profiles(ctx context.Context) ([]*Profile, error)
 	// StreamURI 取指定 profile 的 RTSP 播放地址（预览/客户端播放器用）。
 	StreamURI(ctx context.Context, profileToken string) (string, error)
+
+	// MovePTZ 连续云台移动（速度归一化 -1~1；zoom 同理）。客户端云台用。
+	MovePTZ(ctx context.Context, profileToken string, panX, panY, zoom float64) error
+	// StopPTZ 停止云台。
+	StopPTZ(ctx context.Context, profileToken string) error
+	// GetPresets 预置位列表。
+	GetPresets(ctx context.Context, profileToken string) ([]*Preset, error)
+	// SetPreset 保存当前画面为预置位，返回 preset token。
+	SetPreset(ctx context.Context, profileToken, name, presetToken string) (string, error)
+	// GotoPreset 调用预置位。
+	GotoPreset(ctx context.Context, profileToken, presetToken string) error
+	// RemovePreset 删除预置位。
+	RemovePreset(ctx context.Context, profileToken, presetToken string) error
 
 	// CreatePullPoint 新建 PullPoint 订阅，返回订阅地址与到期时间。
 	CreatePullPoint(ctx context.Context, termination time.Duration) (ref string, expire time.Time, err error)
@@ -182,6 +201,101 @@ func (s *Service) StreamURI(ctx context.Context, deviceID int64, profileToken st
 	}
 	u.User = url.UserPassword(user, pass)
 	return u.String(), nil
+}
+
+// withPTZClient 打开设备会话并执行 PTZ/预置位操作（统一错误包装）。
+func (s *Service) withPTZClient(ctx context.Context, deviceID int64, fn func(Client) error) error {
+	if deviceID <= 0 {
+		return errors.New("无效设备")
+	}
+	_, b, err := s.resolve(deviceID)
+	if err != nil {
+		return err
+	}
+	client, err := s.open(ctx, b)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConnect, err)
+	}
+	return fn(client)
+}
+
+// MovePTZ 连续云台移动（客户端云台用；panX/panY/zoom 归一化 -1~1）。
+func (s *Service) MovePTZ(ctx context.Context, deviceID int64, profileToken string, panX, panY, zoom float64) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.MovePTZ(ctx, profileToken, panX, panY, zoom)
+	})
+}
+
+// StopPTZ 停止云台。
+func (s *Service) StopPTZ(ctx context.Context, deviceID int64, profileToken string) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.StopPTZ(ctx, profileToken)
+	})
+}
+
+// ListPresets 预置位列表。
+func (s *Service) ListPresets(ctx context.Context, deviceID int64, profileToken string) ([]Preset, error) {
+	if strings.TrimSpace(profileToken) == "" {
+		return nil, errors.New("缺少 profile token")
+	}
+	var out []Preset
+	err := s.withPTZClient(ctx, deviceID, func(c Client) error {
+		list, err := c.GetPresets(ctx, profileToken)
+		if err != nil {
+			return err
+		}
+		out = make([]Preset, 0, len(list))
+		for _, p := range list {
+			if p != nil {
+				out = append(out, *p)
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// SetPreset 保存当前画面为预置位，返回 token。
+func (s *Service) SetPreset(ctx context.Context, deviceID int64, profileToken, name, presetToken string) (string, error) {
+	if strings.TrimSpace(profileToken) == "" {
+		return "", errors.New("缺少 profile token")
+	}
+	var token string
+	err := s.withPTZClient(ctx, deviceID, func(c Client) error {
+		t, err := c.SetPreset(ctx, profileToken, name, presetToken)
+		if err != nil {
+			return err
+		}
+		token = t
+		return nil
+	})
+	return token, err
+}
+
+// GotoPreset 调用预置位。
+func (s *Service) GotoPreset(ctx context.Context, deviceID int64, profileToken, presetToken string) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.GotoPreset(ctx, profileToken, presetToken)
+	})
+}
+
+// RemovePreset 删除预置位。
+func (s *Service) RemovePreset(ctx context.Context, deviceID int64, profileToken, presetToken string) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.RemovePreset(ctx, profileToken, presetToken)
+	})
 }
 
 // Probe 单次探活（心跳）：成功置在线，失败置离线。

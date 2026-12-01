@@ -82,6 +82,50 @@ func (c *client) StreamURI(ctx context.Context, profileToken string) (string, er
 	return uri.URI, nil
 }
 
+// ===== PTZ / 预置位（客户端播放器用） =====
+
+func (c *client) MovePTZ(ctx context.Context, profileToken string, panX, panY, zoom float64) error {
+	speed := &onviflib.PTZSpeed{}
+	if panX != 0 || panY != 0 {
+		speed.PanTilt = &onviflib.Vector2D{X: panX, Y: panY}
+	}
+	if zoom != 0 {
+		speed.Zoom = &onviflib.Vector1D{X: zoom}
+	}
+	return c.c.ContinuousMove(ctx, profileToken, speed, nil)
+}
+
+func (c *client) StopPTZ(ctx context.Context, profileToken string) error {
+	return c.c.Stop(ctx, profileToken, true, true)
+}
+
+func (c *client) GetPresets(ctx context.Context, profileToken string) ([]*onvifapp.Preset, error) {
+	list, err := c.c.GetPresets(ctx, profileToken)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*onvifapp.Preset, 0, len(list))
+	for _, p := range list {
+		if p == nil {
+			continue
+		}
+		out = append(out, &onvifapp.Preset{ID: p.Token, Name: p.Name})
+	}
+	return out, nil
+}
+
+func (c *client) SetPreset(ctx context.Context, profileToken, name, presetToken string) (string, error) {
+	return c.c.SetPreset(ctx, profileToken, name, presetToken)
+}
+
+func (c *client) GotoPreset(ctx context.Context, profileToken, presetToken string) error {
+	return c.c.GotoPreset(ctx, profileToken, presetToken, nil)
+}
+
+func (c *client) RemovePreset(ctx context.Context, profileToken, presetToken string) error {
+	return c.c.RemovePreset(ctx, profileToken, presetToken)
+}
+
 func (c *client) CreatePullPoint(ctx context.Context, termination time.Duration) (string, time.Time, error) {
 	sub, err := c.c.CreatePullPointSubscription(ctx, "", &termination, "")
 	if err != nil {

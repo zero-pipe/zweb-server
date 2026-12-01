@@ -14,6 +14,8 @@ import (
 	"zweb-server/internal/application/auth"
 	catalogapp "zweb-server/internal/application/catalog"
 	channelapp "zweb-server/internal/application/channel"
+	clientcatalogapp "zweb-server/internal/application/clientcatalog"
+	controlapp "zweb-server/internal/application/control"
 	deviceapp "zweb-server/internal/application/device"
 	dictapp "zweb-server/internal/application/dict"
 	eventapp "zweb-server/internal/application/event"
@@ -216,7 +218,12 @@ func main() {
 	roleHandler := handler.NewRoleHandler(roleapp.NewService(roleRepo, userRepo))
 	accessTokenHandler := handler.NewAccessTokenHandler(accesstokenapp.NewService(accessTokenRepo))
 
-	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, recordHandler, infraHandler, catalogHandler, mapConfigHandler, userHandler, roleHandler, accessTokenHandler, issuer)
+	// 桌面客户端 API：统一目录 + 云台/预置位（GB 复用 access，ONVIF 经适配）。
+	clientCatalogSvc := clientcatalogapp.NewService(catalogRepo, deviceRepo, channelRepo)
+	controlSvc := controlapp.NewService(channelRepo, deviceRepo, accessSvc, onvifControlAdapter{svc: onvifSvc})
+	clientHandler := handler.NewClientHandler(clientCatalogSvc, previewSvc, controlSvc, recordSvc)
+
+	r := httpiface.NewRouter(authHandler, deviceHandler, channelHandler, dictHandler, accessHandler, eventHandler, gbConfigHandler, mediaHandler, previewHandler, recordHandler, infraHandler, catalogHandler, mapConfigHandler, userHandler, roleHandler, accessTokenHandler, clientHandler, issuer)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("zws-web-base 启动于 %s", addr)

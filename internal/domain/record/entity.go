@@ -76,4 +76,5 @@ type Repository interface {
 	// 云端录像片段。
 	UpsertCloudRecord(r *CloudRecord) error
 	ListCloudRecords(channelID, fromMs, toMs int64) ([]*CloudRecord, error)
+	GetCloudRecord(id int64) (*CloudRecord, error)
 }

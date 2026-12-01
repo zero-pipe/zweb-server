@@ -403,6 +403,62 @@ func (s *Service) ListCloud(ctx context.Context, channelID, fromMs, toMs int64) 
 	return &CloudRecordResult{ChannelID: channelID, ChannelKey: key, PlayBase: playBase, Segments: segs}, nil
 }
 
+// PlaybackResult 云端回放起播结果：直接可播的 HTTP-FLV 地址 + 起播点/剩余时长。
+type PlaybackResult struct {
+	URL        string `json:"url"`
+	StartMs    int64  `json:"startMs"`
+	DurationMs int64  `json:"durationMs"`
+}
+
+// Playback 按录像片段 + 绝对起播时间生成回放地址（封装 ZCS playback 路径细节）。
+// startMs 允许落在片段内任意位置；越界自动收敛到片段边界。
+func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs int64) (*PlaybackResult, error) {
+	rec, err := s.plans.GetCloudRecord(segmentID)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil || rec.ChannelID != channelID {
+		return nil, errors.New("录像片段不存在")
+	}
+	ch, err := s.channels.GetChannel(channelID)
+	if err != nil || ch == nil {
+		return nil, errors.New("通道不存在")
+	}
+	dev, err := s.devices.GetDevice(ch.DeviceID)
+	if err != nil || dev == nil {
+		return nil, ErrDeviceNotFound
+	}
+	key := liveStream(dev, ch)
+	if key == "" {
+		return nil, errors.New("设备或通道内码缺失")
+	}
+	node, err := s.pickStorageNode()
+	if err != nil {
+		return nil, err
+	}
+	duration := rec.DurationMs
+	if duration <= 0 {
+		duration = rec.EndMs - rec.StartMs
+	}
+	offset := startMs - rec.StartMs
+	if offset < 0 {
+		offset = 0
+	}
+	if duration > 0 && offset >= duration {
+		offset = duration - 1
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	remain := duration - offset
+	if remain <= 0 {
+		remain = duration
+	}
+	url := fmt.Sprintf("http://%s:%d/playback/%s_%d.flv?start=%d&end=%d",
+		node.IP, node.HTTPPort, key, rec.SlotID, offset, remain)
+	return &PlaybackResult{URL: url, StartMs: rec.StartMs + offset, DurationMs: remain}, nil
+}
+
 // IngestRecordPS 处理 ZCS on_record_ps：解析 channel_key 回填 device/channel id 后入库。
 func (s *Service) IngestRecordPS(p *PSEvent) error {
 	key := strings.TrimSpace(p.Channel)

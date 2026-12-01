@@ -169,6 +169,18 @@ func (r *RecordRepository) ListCloudRecords(channelID, fromMs, toMs int64) ([]*r
 	return out, nil
 }
 
+// GetCloudRecord 按 id 取单条云端录像片段（回放定位用）。
+func (r *RecordRepository) GetCloudRecord(id int64) (*record.CloudRecord, error) {
+	var row model.CloudRecord
+	if err := r.db.Where("id = ?", id).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return cloudModelToDomain(&row), nil
+}
+
 // ===== 映射 =====
 
 func planModelToDomain(m *model.RecordPlan) *record.Plan {

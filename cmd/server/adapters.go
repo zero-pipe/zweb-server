@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	catalogapp "zweb-server/internal/application/catalog"
+	controlapp "zweb-server/internal/application/control"
 	gbconfigapp "zweb-server/internal/application/gbconfig"
 	onvifapp "zweb-server/internal/application/onvif"
 	previewapp "zweb-server/internal/application/preview"
@@ -35,6 +37,47 @@ type onvifPreviewAdapter struct {
 
 func (a onvifPreviewAdapter) StreamURI(ctx context.Context, deviceID int64, profileToken string) (string, error) {
 	return a.svc.StreamURI(ctx, deviceID, profileToken)
+}
+
+// onvifControlAdapter 把 ONVIF 服务适配为 control 包所需的云台/预置位能力。
+type onvifControlAdapter struct {
+	svc *onvifapp.Service
+}
+
+func (a onvifControlAdapter) MovePTZ(ctx context.Context, deviceID int64, profileToken string, panX, panY, zoom float64) error {
+	return a.svc.MovePTZ(ctx, deviceID, profileToken, panX, panY, zoom)
+}
+
+func (a onvifControlAdapter) StopPTZ(ctx context.Context, deviceID int64, profileToken string) error {
+	return a.svc.StopPTZ(ctx, deviceID, profileToken)
+}
+
+func (a onvifControlAdapter) ListPresets(ctx context.Context, deviceID int64, profileToken string) ([]controlapp.Preset, error) {
+	list, err := a.svc.ListPresets(ctx, deviceID, profileToken)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]controlapp.Preset, 0, len(list))
+	for _, p := range list {
+		out = append(out, controlapp.Preset{ID: p.ID, Name: p.Name})
+	}
+	return out, nil
+}
+
+func (a onvifControlAdapter) SetPreset(ctx context.Context, deviceID int64, profileToken string, presetNo int, name string) (*controlapp.Preset, error) {
+	token, err := a.svc.SetPreset(ctx, deviceID, profileToken, name, strconv.Itoa(presetNo))
+	if err != nil {
+		return nil, err
+	}
+	return &controlapp.Preset{ID: token, Name: name}, nil
+}
+
+func (a onvifControlAdapter) GotoPreset(ctx context.Context, deviceID int64, profileToken, presetID string) error {
+	return a.svc.GotoPreset(ctx, deviceID, profileToken, presetID)
+}
+
+func (a onvifControlAdapter) RemovePreset(ctx context.Context, deviceID int64, profileToken, presetID string) error {
+	return a.svc.RemovePreset(ctx, deviceID, profileToken, presetID)
 }
 
 // previewLiveAdapter 用预览服务实现录制所需的取流能力：确保 GB 流在 ZMS 上常驻并返回 RTSP。
