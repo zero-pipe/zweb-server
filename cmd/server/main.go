@@ -21,6 +21,7 @@ import (
 	infraapp "zweb-server/internal/application/infra"
 	mapcfgapp "zweb-server/internal/application/mapcfg"
 	mediaapp "zweb-server/internal/application/media"
+	onvifapp "zweb-server/internal/application/onvif"
 	previewapp "zweb-server/internal/application/preview"
 	recordapp "zweb-server/internal/application/record"
 	roleapp "zweb-server/internal/application/role"
@@ -30,6 +31,7 @@ import (
 	"zweb-server/internal/infrastructure/configfile"
 	"zweb-server/internal/infrastructure/mediaclient"
 	"zweb-server/internal/infrastructure/netprobe"
+	"zweb-server/internal/infrastructure/onvifdrv"
 	"zweb-server/internal/infrastructure/persistence"
 	"zweb-server/internal/infrastructure/redisprobe"
 	"zweb-server/internal/infrastructure/storageclient"
@@ -96,7 +98,11 @@ func main() {
 		log.Printf("跳过 GB28181 SIP：zws_gb_sip_config 未配置")
 	}
 
-	accessSvc := accessapp.NewService(deviceRepo, channelRepo, eventRepo, sender)
+	// ONVIF（主动接入）：鉴权 + profile 发现落通道 + 心跳探活 + PullPoint 事件订阅。
+	onvifSvc := onvifapp.NewService(deviceRepo, channelRepo, eventRepo, onvifdrv.NewFactory())
+	onvifSvc.SetLogger(log.Printf)
+
+	accessSvc := accessapp.NewService(deviceRepo, channelRepo, eventRepo, sender, onvifAccessAdapter{svc: onvifSvc})
 	if sipMgr != nil {
 		sipMgr.SetHooks(accessSvc)
 		go func() {
@@ -106,6 +112,20 @@ func main() {
 		}()
 		log.Printf("GB28181 SIP 已启动: %s (ID=%s)", sipMgr.LocalIP(), sipMgr.Config().ID)
 	}
+
+	// ONVIF 后台：扫描启用设备拉起「心跳 + 事件拉取」协程；心跳超时置离线。
+	go onvifSvc.Run(context.Background())
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if n, err := onvifSvc.SweepOffline(90 * time.Second); err != nil {
+				log.Printf("ONVIF 离线巡检失败: %v", err)
+			} else if n > 0 {
+				log.Printf("ONVIF 离线巡检：%d 台设备心跳超时置离线", n)
+			}
+		}
+	}()
 
 	// 离线巡检：GB28181 设备 last_seen 超出窗口即置离线（纯 DB 判定，无需 Redis）。
 	go func() {

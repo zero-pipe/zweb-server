@@ -736,3 +736,65 @@ func TestSetEventEndpoint(t *testing.T) {
 		t.Errorf("Expected event endpoint %s, got %s", newEndpoint, endpoint)
 	}
 }
+
+// TestPullMessages_StandardNestedMessage 覆盖 ONVIF 规范形态：
+// wsnt:Message 内再包一层 tt:Message（真实 Hikvision 摄像机如此返回）。
+func TestPullMessages_StandardNestedMessage(t *testing.T) {
+	response := `<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:tt="http://www.onvif.org/ver10/schema"
+ xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+ xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">
+  <SOAP-ENV:Body>
+    <tev:PullMessagesResponse>
+      <tev:CurrentTime>2026-11-30T17:06:22Z</tev:CurrentTime>
+      <tev:TerminationTime>2026-11-30T17:16:27Z</tev:TerminationTime>
+      <wsnt:NotificationMessage>
+        <wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+        <wsnt:Message><tt:Message UtcTime="2026-11-30T17:06:22Z" PropertyOperation="Changed"><tt:Source><tt:SimpleItem Name="VideoSourceConfigurationToken" Value="VideoSourceToken"/>
+</tt:Source>
+<tt:Data><tt:SimpleItem Name="IsMotion" Value="true"/>
+</tt:Data>
+</tt:Message>
+</wsnt:Message>
+      </wsnt:NotificationMessage>
+    </tev:PullMessagesResponse>
+  </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/soap+xml")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(response))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, WithCredentials("admin", "password"))
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+
+	msgs, err := client.PullMessages(context.Background(), server.URL+"/sub", 5*time.Second, 10)
+	if err != nil {
+		t.Fatalf("PullMessages failed: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("Expected 1 message, got %d", len(msgs))
+	}
+	m := msgs[0]
+	if m.Topic != "tns1:RuleEngine/CellMotionDetector/Motion" {
+		t.Errorf("Unexpected topic: %s", m.Topic)
+	}
+	if m.Message.PropertyOperation != "Changed" {
+		t.Errorf("Expected PropertyOperation=Changed, got %q", m.Message.PropertyOperation)
+	}
+	if m.Message.UtcTime.IsZero() {
+		t.Error("Expected UtcTime parsed")
+	}
+	if len(m.Message.Source) != 1 || m.Message.Source[0].Name != "VideoSourceConfigurationToken" {
+		t.Errorf("Unexpected source items: %+v", m.Message.Source)
+	}
+	if len(m.Message.Data) != 1 || m.Message.Data[0].Value != "true" {
+		t.Errorf("Unexpected data items: %+v", m.Message.Data)
+	}
+}

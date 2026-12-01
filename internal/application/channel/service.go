@@ -57,7 +57,7 @@ func (s *Service) ListByDevice(ctx context.Context, in ListInput) ([]*channel.De
 	return out, total, nil
 }
 
-// Get 通道详情。
+// Get 通道详情（含扩展、码流、能力三态）。
 func (s *Service) Get(ctx context.Context, id int64) (*channel.Detail, error) {
 	ch, err := s.repo.GetChannel(id)
 	if err != nil {
@@ -70,7 +70,15 @@ func (s *Service) Get(ctx context.Context, id int64) (*channel.Detail, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &channel.Detail{Channel: ch, Ext: ext}, nil
+	profiles, err := s.repo.ListProfiles(id)
+	if err != nil {
+		return nil, err
+	}
+	caps, err := s.repo.ListCapabilities(id)
+	if err != nil {
+		return nil, err
+	}
+	return &channel.Detail{Channel: ch, Ext: ext, Profiles: profiles, Capabilities: caps}, nil
 }
 
 // Update 编辑通道（名称/类型/方位/启用）。

@@ -290,11 +290,6 @@ func (c *Client) PullMessages(
 		MessageLimit int      `xml:"tev:MessageLimit"`
 	}
 
-	type SimpleItemXML struct {
-		Name  string `xml:"Name,attr"`
-		Value string `xml:"Value,attr"`
-	}
-
 	type PullMessagesResponse struct {
 		XMLName              xml.Name `xml:"PullMessagesResponse"`
 		CurrentTime          string   `xml:"CurrentTime"`
@@ -306,18 +301,11 @@ func (c *Client) PullMessages(
 			ProducerReference struct {
 				Address string `xml:"Address"`
 			} `xml:"ProducerReference"`
+			// wsnt:Message 本身可能直接携带属性与 SimpleItem（本库旧测试形态），
+			// 也可能按 ONVIF 规范再包一层 tt:Message（真实摄像机形态）。
 			Message struct {
-				PropertyOperation string `xml:"PropertyOperation,attr"`
-				UtcTime           string `xml:"UtcTime,attr"`
-				Source            struct {
-					SimpleItems []SimpleItemXML `xml:"SimpleItem"`
-				} `xml:"Source"`
-				Key struct {
-					SimpleItems []SimpleItemXML `xml:"SimpleItem"`
-				} `xml:"Key"`
-				Data struct {
-					SimpleItems []SimpleItemXML `xml:"SimpleItem"`
-				} `xml:"Data"`
+				messageBodyXML
+				Inner messageBodyXML `xml:"Message"`
 			} `xml:"Message"`
 		} `xml:"NotificationMessage"`
 	}
@@ -345,36 +333,66 @@ func (c *Client) PullMessages(
 			ProducerAddress: nm.ProducerReference.Address,
 		}
 
-		msg.Message.PropertyOperation = nm.Message.PropertyOperation
+		// 优先取标准嵌套的 tt:Message；内层为空时回落到 wsnt:Message 直挂形态。
+		body := nm.Message.messageBodyXML
+		if body.isEmpty() {
+			body = nm.Message.Inner
+		}
 
-		if nm.Message.UtcTime != "" {
-			if t, err := time.Parse(time.RFC3339, nm.Message.UtcTime); err == nil {
+		msg.Message.PropertyOperation = body.PropertyOperation
+
+		if body.UtcTime != "" {
+			if t, err := time.Parse(time.RFC3339, body.UtcTime); err == nil {
 				msg.Message.UtcTime = t
 			}
 		}
 
-		// Convert source items.
-		msg.Message.Source = make([]SimpleItem, len(nm.Message.Source.SimpleItems))
-		for j, item := range nm.Message.Source.SimpleItems {
-			msg.Message.Source[j] = SimpleItem(item)
-		}
-
-		// Convert key items.
-		msg.Message.Key = make([]SimpleItem, len(nm.Message.Key.SimpleItems))
-		for j, item := range nm.Message.Key.SimpleItems {
-			msg.Message.Key[j] = SimpleItem(item)
-		}
-
-		// Convert data items.
-		msg.Message.Data = make([]SimpleItem, len(nm.Message.Data.SimpleItems))
-		for j, item := range nm.Message.Data.SimpleItems {
-			msg.Message.Data[j] = SimpleItem(item)
-		}
+		msg.Message.Source = toSimpleItems(body.Source.SimpleItems)
+		msg.Message.Key = toSimpleItems(body.Key.SimpleItems)
+		msg.Message.Data = toSimpleItems(body.Data.SimpleItems)
 
 		messages[i] = msg
 	}
 
 	return messages, nil
+}
+
+// simpleItemXML 一个 tt:SimpleItem。
+type simpleItemXML struct {
+	Name  string `xml:"Name,attr"`
+	Value string `xml:"Value,attr"`
+}
+
+// simpleItemsXML 一组 tt:SimpleItem。
+type simpleItemsXML struct {
+	SimpleItems []simpleItemXML `xml:"SimpleItem"`
+}
+
+// messageBodyXML tt:Message 的内容（属性 + Source/Key/Data）。
+type messageBodyXML struct {
+	PropertyOperation string         `xml:"PropertyOperation,attr"`
+	UtcTime           string         `xml:"UtcTime,attr"`
+	Source            simpleItemsXML `xml:"Source"`
+	Key               simpleItemsXML `xml:"Key"`
+	Data              simpleItemsXML `xml:"Data"`
+}
+
+// isEmpty 判断 wsnt:Message 是否未携带任何属性/条目。
+func (m messageBodyXML) isEmpty() bool {
+	return m.PropertyOperation == "" && m.UtcTime == "" &&
+		len(m.Source.SimpleItems) == 0 && len(m.Key.SimpleItems) == 0 && len(m.Data.SimpleItems) == 0
+}
+
+// toSimpleItems 把 XML 条目转换为对外的 SimpleItem，空输入返回 nil。
+func toSimpleItems(in []simpleItemXML) []SimpleItem {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SimpleItem, len(in))
+	for i := range in {
+		out[i] = SimpleItem(in[i])
+	}
+	return out
 }
 
 // Seek seeks to a specific position in the event stream.

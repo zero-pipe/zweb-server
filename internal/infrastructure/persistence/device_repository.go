@@ -325,6 +325,20 @@ func (r *DeviceRepository) SetBindingState(deviceID int64, endpoint, status stri
 	return r.db.Model(&model.AccessBinding{}).Where("device_id = ?", deviceID).Updates(updates).Error
 }
 
+// ListEnabledByProtocol 某协议下启用中的设备（主动接入轮询用）。
+func (r *DeviceRepository) ListEnabledByProtocol(protocol string) ([]*device.Device, error) {
+	sub := r.db.Model(&model.AccessBinding{}).Select("device_id").Where("protocol = ?", protocol)
+	var ms []model.Device
+	if err := r.db.Where("enabled = ?", true).Where("id IN (?)", sub).Order("id ASC").Find(&ms).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*device.Device, 0, len(ms))
+	for i := range ms {
+		out = append(out, toDevice(&ms[i]))
+	}
+	return out, nil
+}
+
 // --- 扩展 ---
 
 func (r *DeviceRepository) GetDeviceExt(deviceID int64) (*device.DeviceExt, error) {

@@ -65,7 +65,7 @@
 
 **`zws_device_ext` / `zws_channel_ext`**：经纬度、地图层级、PTZ 类型、方位、`gb_json`、`extra_json` 等易变信息（与主表 1:1）。
 
-**`zws_stream_profile` 码流**：`(channel_id, role)` 唯一，`selector_json` 存协议选择器（ONVIF profileToken）。
+**`zws_stream_profile` 码流**：`(channel_id, role)` 唯一，`selector_json` 存协议选择器（ONVIF：`{"profileToken":"…","videoSourceToken":"…"}`；事件按 `videoSourceToken` 归属主码流通道）。
 
 ### 2.3 B 切片：能力体系（第 1 批）
 
@@ -89,7 +89,7 @@
 
 ### 2.6 D 切片：事件与报警（表已建，批次 3 起写入）
 
-> `sql/init_zws_mysql.sql` 与 GORM 模型（`model/event.go`）已按本节定义建表；批次 3 起由 GB28181 报警/位置回调写入 `zws_event/zws_alarm`，订阅状态写 `zws_event_subscription`。ONVIF 事件在批次 4 接入。
+> `sql/init_zws_mysql.sql` 与 GORM 模型（`model/event.go`）已按本节定义建表；批次 3 起由 GB28181 报警/位置回调写入 `zws_event/zws_alarm`，订阅状态写 `zws_event_subscription`。批次 4 起 ONVIF PullPoint 事件同表写入（`source=onvif`，`event_id` 前缀 `onvif-`）。
 > 事件时间用 `BIGINT` 毫秒（unix ms，与 `zws_access_binding.last_seen` 一致）；记录时间沿用 `VARCHAR(50)`。
 
 **`zws_event_type` 事件类型（静态注册表 + 种子）**

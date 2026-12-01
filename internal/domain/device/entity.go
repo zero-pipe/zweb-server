@@ -126,6 +126,8 @@ type Repository interface {
 	// MarkStaleOffline 将某协议下 online=1 但 last_seen 早于 cutoffMs 的设备置为离线，
 	// 返回受影响行数（离线巡检用，纯 DB 判定，不依赖 Redis）。
 	MarkStaleOffline(protocol string, cutoffMs int64) (int64, error)
+	// ListEnabledByProtocol 某协议下启用中的设备（主动接入轮询/工作协程拉起用）。
+	ListEnabledByProtocol(protocol string) ([]*Device, error)
 
 	GetDeviceExt(deviceID int64) (*DeviceExt, error)
 	UpsertDeviceExt(deviceID int64, ext *DeviceExt) error

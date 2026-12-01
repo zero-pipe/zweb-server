@@ -76,20 +76,25 @@
                 @change="(v) => toggleSub(row, k.kind, v)"
               >{{ k.label }}</el-checkbox>
             </template>
-            <el-tooltip v-else-if="row.protocol === 'onvif'" content="ONVIF 事件订阅在批次4开放" placement="top">
-              <el-checkbox :value="false" disabled>事件</el-checkbox>
-            </el-tooltip>
+            <el-checkbox
+              v-else-if="row.protocol === 'onvif'"
+              :value="subEnabled(row, 'event')"
+              :disabled="!row.online"
+              class="sub-chk"
+              @change="(v) => toggleSub(row, 'event', v)"
+            >事件</el-checkbox>
             <span v-else class="muted">—</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="250" fixed="right">
           <template v-slot:default="{ row }">
             <el-button
-              v-if="row.protocol === 'gb28181'"
+              v-if="row.protocol"
               type="text"
               size="small"
               icon="el-icon-refresh"
-              :disabled="!row.online"
+              :disabled="row.protocol === 'gb28181' && !row.online"
+              :loading="row.syncing"
               @click="handleSync(row)"
             >同步</el-button>
             <el-button type="text" size="small" icon="el-icon-video-camera" @click="$emit('open-channels', row)">通道</el-button>
@@ -249,9 +254,14 @@ export default {
         .catch(() => {})
     },
     handleSync(row) {
+      this.$set(row, 'syncing', true)
       syncDevice(row.id)
-        .then(() => this.$message.success('已发起目录同步'))
+        .then(() => {
+          this.$message.success(row.protocol === 'onvif' ? '已同步设备通道' : '已发起目录同步')
+          this.loadList()
+        })
         .catch(() => {})
+        .finally(() => this.$set(row, 'syncing', false))
     },
     openEdit(row) {
       this.editId = row.id

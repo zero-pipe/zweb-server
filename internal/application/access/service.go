@@ -25,6 +25,7 @@ var (
 	ErrBadSubKind     = errors.New("不支持的订阅类型")
 	ErrDeviceOffline  = errors.New("设备未在线，无法操作")
 	ErrSIPDisabled    = errors.New("GB28181 SIP 未启用")
+	ErrONVIFDisabled  = errors.New("ONVIF 接入未启用")
 )
 
 // Sender 是 gbsip.Manager 的能力子集（便于测试替换）。
@@ -38,17 +39,26 @@ type Sender interface {
 	ListPresets(deviceID, channelID string) ([]gbsip.Preset, error)
 }
 
+// ONVIF ONVIF 接入能力子集（application/onvif.Service 经 main 适配注入）。
+type ONVIF interface {
+	// SyncDevice 主动连接 + profile 落通道。
+	SyncDevice(ctx context.Context, deviceID int64) error
+	// SetEventSubscription 开启/关闭事件订阅。
+	SetEventSubscription(ctx context.Context, deviceID int64, kind string, enabled bool) (*event.Subscription, error)
+}
+
 // Service 接入服务。
 type Service struct {
 	devices  device.Repository
 	channels channel.Repository
 	events   event.Repository
 	sip      Sender
+	onvif    ONVIF
 	now      func() time.Time
 }
 
-func NewService(devices device.Repository, channels channel.Repository, events event.Repository, sip Sender) *Service {
-	return &Service{devices: devices, channels: channels, events: events, sip: sip, now: time.Now}
+func NewService(devices device.Repository, channels channel.Repository, events event.Repository, sip Sender, onvifConn ONVIF) *Service {
+	return &Service{devices: devices, channels: channels, events: events, sip: sip, onvif: onvifConn, now: time.Now}
 }
 
 // ===== gbsip.Hooks 实现 =====
@@ -271,11 +281,17 @@ func (s *Service) OnMobilePosition(deviceID, channelID string, pos gbsip.MobileP
 
 // ===== 业务用例（HTTP） =====
 
-// Sync 触发一次目录同步（GB 目录查询）。
+// Sync 触发一次同步：GB 目录查询 / ONVIF 主动连接发现 profile。
 func (s *Service) Sync(ctx context.Context, deviceID int64) error {
-	b, err := s.gbBinding(deviceID)
+	b, err := s.deviceBinding(deviceID)
 	if err != nil {
 		return err
+	}
+	if b.Protocol == device.ProtocolONVIF {
+		if s.onvif == nil {
+			return ErrONVIFDisabled
+		}
+		return s.onvif.SyncDevice(ctx, deviceID)
 	}
 	if s.sip == nil {
 		return ErrSIPDisabled
@@ -292,11 +308,17 @@ func (s *Service) ListSubscriptions(ctx context.Context, deviceID int64) ([]*eve
 	return s.events.ListSubscriptions(deviceID)
 }
 
-// SetSubscription 开启/关闭订阅。
+// SetSubscription 开启/关闭订阅：GB 按 kind 走 MANSCDP；ONVIF 仅支持 event。
 func (s *Service) SetSubscription(ctx context.Context, deviceID int64, kind string, enabled bool) (*event.Subscription, error) {
-	b, err := s.gbBinding(deviceID)
+	b, err := s.deviceBinding(deviceID)
 	if err != nil {
 		return nil, err
+	}
+	if b.Protocol == device.ProtocolONVIF {
+		if s.onvif == nil {
+			return nil, ErrONVIFDisabled
+		}
+		return s.onvif.SetEventSubscription(ctx, deviceID, kind, enabled)
 	}
 	if !validSubKind(kind) {
 		return nil, ErrBadSubKind
@@ -378,6 +400,25 @@ func (s *Service) presetCmd(deviceID int64, channelID string, code, presetNo int
 }
 
 // ===== 内部 =====
+
+// deviceBinding 取设备接入绑定（不限定协议）。
+func (s *Service) deviceBinding(deviceID int64) (*device.Binding, error) {
+	d, err := s.devices.GetDevice(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, ErrDeviceNotFound
+	}
+	b, err := s.devices.GetBindingByDevice(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if b == nil {
+		return nil, ErrDeviceNotFound
+	}
+	return b, nil
+}
 
 func (s *Service) gbBinding(deviceID int64) (*device.Binding, error) {
 	d, err := s.devices.GetDevice(deviceID)
