@@ -106,17 +106,21 @@ export default {
         this.$refs.container.removeAttribute('data-jessibuca')
       }
       const isFlv = this.isLiveFlvUrl(url)
-      // 实时预览统一走 HTTP-FLV（MSE 原生解码）。WS-FLV(wasm) 已下线：ZMS 的 ws 输出有 bug，只发连接瞬间缓存 GOP。
+      // 传输统一走 HTTP-FLV（ZMS 的 ws 输出有 bug，只发连接瞬间缓存 GOP，已弃用）；
+      // 解码用 wasm 软解（useMSE:false）：按到达即渲染、不依赖时间戳排序，规避 ZMS 的 FLV
+      // 时间戳速率漂移导致 MSE 累积延迟后周期性跳帧（停几秒→跳变）的问题。
       // 网页端统一屏蔽音频：不解码音轨、始终静音。音频只在 Qt 客户端播放。
       const options = {
         container: this.$refs.container,
         videoBuffer: isFlv ? 0.2 : 0,
         isResize: true,
-        useMSE: isFlv,
+        useMSE: false,
+        useWCS: false,
         text: '',
         controlAutoHide: false,
         debug: url.indexOf('jessibucaDebug=1') >= 0,
         hotKey: true,
+        decoder: '/static/js/jessibuca/decoder.js',
         timeout: 15,
         recordType: 'mp4',
         isFlv: isFlv,
@@ -124,8 +128,8 @@ export default {
         forceNoOffscreen: true,
         hasAudio: false,
         isNotMute: false,
-        heartTimeout: 10,
-        heartTimeoutReplay: true,
+        heartTimeout: 30,
+        heartTimeoutReplay: false,
         heartTimeoutReplayTimes: 3,
         hiddenAutoPause: false,
         isFullResize: false,
@@ -179,7 +183,7 @@ export default {
         this.autoReplayCount += 1
         console.warn('[Jessibuca] loading timeout, auto replay #' + this.autoReplayCount)
       })
-      this.startStallWatchdog()
+      this.startStallWatchdog(player)
     },
     startBufferTrim(player) {
       this.stopBufferTrim()
@@ -217,12 +221,33 @@ export default {
         this._firstFrameTimer = null
       }
     },
-    startStallWatchdog() {
+    startStallWatchdog(player) {
       this.stopStallWatchdog()
+      // 以真实 <video>.currentTime 是否推进判定是否卡死，而不是依赖 jessibuca 的 timeUpdate 事件
+      //（MSE 下该事件不可靠，曾被误判为卡死导致 15 秒重建、画面中断）。阈值放宽到 20 秒。
+      const getCt = () => {
+        try {
+          const el = player && player.player && player.player.video && player.player.video.$videoElement
+          return el ? el.currentTime : null
+        } catch (e) { return null }
+      }
+      this._lastCt = getCt()
+      this._ctStuckSince = Date.now()
       this._stallTimer = setInterval(() => {
         if (!this.playing) return
-        const last = this._lastFrameAt || 0
-        if (last && Date.now() - last > 15000) {
+        const now = Date.now()
+        const ct = getCt()
+        if (ct == null) {
+          // 暂时拿不到 video 元素（引擎刚建/刚重建）：退回事件心跳兜底。
+          if (this._lastFrameAt && now - this._lastFrameAt > 25000) this.healReconnect('stall')
+          return
+        }
+        if (this._lastCt == null || ct > this._lastCt + 0.001) {
+          this._lastCt = ct
+          this._ctStuckSince = now
+        } else if (now - this._ctStuckSince > 20000) {
+          // currentTime 连续 20 秒不前进 = 真正卡死，才重建。
+          this._ctStuckSince = now
           this.healReconnect('stall')
         }
       }, 4000)
