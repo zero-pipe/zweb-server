@@ -57,17 +57,10 @@ function localClock() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-// 实时预览取流协议：优先 WS-FLV（wasm 解码，绕开 MSE 缓冲病，换地址不再僵尸），
-// HTTP-FLV 作兜底。可用地址栏 ?liveproto=flv 临时 A/B 对比（默认 ws）。
-// 点播/回放（云端录像，ZCS）仍走 HTTP-FLV，不在此处。
-const LIVE_PROTOCOL = 'ws'
+// 实时预览统一走 WS-FLV（wasm 解码，绕开 MSE 缓冲/僵尸问题，换地址直接重建）。
+// HTTP-FLV 实时预览已下线；点播/回放（云端录像，ZCS）另行处理，不在此处。
 function pickLiveUrl(urls) {
-  if (!urls) return ''
-  let forced = ''
-  try { forced = new URLSearchParams(window.location.search).get('liveproto') || '' } catch (e) { /* ignore */ }
-  const proto = (forced === 'flv' || forced === 'ws') ? forced : LIVE_PROTOCOL
-  if (proto === 'flv') return urls.flv || urls.ws || ''
-  return urls.ws || urls.flv || ''
+  return (urls && urls.ws) || ''
 }
 
 export default {
