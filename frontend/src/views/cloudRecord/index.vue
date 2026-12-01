@@ -54,15 +54,12 @@
         </el-table-column>
       </el-table>
     </div>
-
-    <PlayerDialog :visible.sync="playerVisible" :channel="{ name: playerTitle }" :direct-url="playerUrl" />
   </div>
 </template>
 
 <script>
 import { listDevices, listDeviceChannels } from '@/api/device'
 import { listCloudRecords } from '@/api/record'
-import PlayerDialog from '@/components/player/PlayerDialog.vue'
 
 const DAY_MS = 24 * 3600 * 1000
 
@@ -75,7 +72,6 @@ function todayStr(offset = 0) {
 
 export default {
   name: 'CloudRecord',
-  components: { PlayerDialog },
   data() {
     return {
       devices: [],
@@ -89,9 +85,6 @@ export default {
       channelKey: '',
       loading: false,
       queryed: false,
-      playerVisible: false,
-      playerUrl: '',
-      playerTitle: '',
       hourTicks: [0, 6, 12, 18, 24]
     }
   },
@@ -165,9 +158,9 @@ export default {
     play(seg) {
       if (!this.playBase) { this.$message.warning('未获取到存储节点，无法回放'); return }
       const dur = seg.durationMs || (seg.endMs - seg.startMs)
-      this.playerUrl = `${this.playBase}_${seg.slotId}.flv?start=0&end=${dur}`
-      this.playerTitle = `${this.channelName()} 回放 ${this.fmtClock(seg.startMs)}`
-      this.playerVisible = true
+      const url = `${this.playBase}_${seg.slotId}.flv?start=0&end=${dur}`
+      const title = `${this.channelName()} 回放 ${this.fmtClock(seg.startMs)}`
+      this.$player.openUrl(url, title)
     },
     channelName() {
       const c = this.channelOptions.find((x) => x.id === this.channelId)

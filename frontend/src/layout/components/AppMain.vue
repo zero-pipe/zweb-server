@@ -5,12 +5,17 @@
         <router-view :key="key" />
       </KeepAlive>
     </transition>
+    <!-- 全局唯一播放器宿主：所有页面经 this.$player 调起 -->
+    <player-host />
   </section>
 </template>
 
 <script>
+import PlayerHost from '@/components/player/PlayerHost.vue'
+
 export default {
   name: 'AppMain',
+  components: { PlayerHost },
   computed: {
     key() {
       return this.$route.path

@@ -277,6 +277,7 @@ export default {
       this._sizeWaitTries = 0
       this._pendingPlayUrl = null
 
+      const wasPlaying = this.playing
       if (this.playing) this.stop()
       this._healUrl = url
       if (this._lastPlayUrl !== url) {
@@ -285,48 +286,64 @@ export default {
       }
       this.localVideoUrl = url
       const isFlv = this.isLiveFlvUrl(url)
+      // 切换播放地址（如播放器中直接换通道/换回放片段）时必须重建引擎：
+      // 复用旧引擎再 play 新地址会出现"有数据无解码"的假死（readyState=1 永远 paused）。
+      // 同一地址再次 play（如"重播/换到同一条流"）也重建，避免残留 MSE 状态。
       const existing = jessibucaPlayer[this._uid]
-      if (existing && existing._zmsIsFlv !== isFlv) {
-        existing.destroy()
-        jessibucaPlayer[this._uid] = null
-      }
-      if (!jessibucaPlayer[this._uid]) {
-        this.create(url)
-        if (!jessibucaPlayer[this._uid]) return
-        jessibucaPlayer[this._uid]._zmsIsFlv = isFlv
-      }
-      let started = false
-      const start = () => {
-        if (started) return
-        const p = jessibucaPlayer[this._uid]
-        if (!p) return
-        started = true
-        p.play(url)
-        this.startFirstFrameWatchdog()
-        this.$nextTick(() => {
-          try { if (typeof p.resize === 'function') p.resize() } catch (e) { /* ignore */ }
-        })
-      }
-      const player = jessibucaPlayer[this._uid]
-      const loaded = () => typeof player.hasLoaded === 'function' && player.hasLoaded()
-      if (loaded()) {
-        start()
-      } else {
-        player.on('load', start)
-        // 引擎/解码器未就绪时轮询等待（最多 3s），不要抢跑：
-        // 在 load 之前调用 play 会创建"有网络数据但无解码"的僵尸 MSE（一直黑屏，
-        // 只能等 8s 首帧看门狗重连），这是电子地图等重页面偶发起播失败的主因。
-        let tries = 30
-        const waitLoaded = () => {
+      const needRebuild = !!existing && (existing._zmsIsFlv !== isFlv || existing._zmsPlayUrl !== url || wasPlaying)
+      const beginPlay = () => {
+        if (this._isDestroyed) return
+        if (!jessibucaPlayer[this._uid]) {
+          this.create(url)
+          const created = jessibucaPlayer[this._uid]
+          if (!created) return
+          created._zmsIsFlv = isFlv
+          created._zmsPlayUrl = url
+        }
+        const myPlayer = jessibucaPlayer[this._uid]
+        let started = false
+        const start = () => {
           if (started) return
-          if (loaded() || tries <= 0) {
-            start()
-            return
+          // 期间若又切换到新地址，旧引擎的 load 回调不得再抢播。
+          if (jessibucaPlayer[this._uid] !== myPlayer) return
+          if (!myPlayer) return
+          started = true
+          myPlayer.play(url)
+          this.startFirstFrameWatchdog()
+          this.$nextTick(() => {
+            try { if (typeof myPlayer.resize === 'function') myPlayer.resize() } catch (e) { /* ignore */ }
+          })
+        }
+        const loaded = () => typeof myPlayer.hasLoaded === 'function' && myPlayer.hasLoaded()
+        if (loaded()) {
+          start()
+        } else {
+          myPlayer.on('load', start)
+          // 引擎/解码器未就绪时轮询等待（最多 3s），不要抢跑：
+          // 在 load 之前调用 play 会创建"有网络数据但无解码"的僵尸 MSE（一直黑屏，
+          // 只能等 8s 首帧看门狗重连），这是电子地图等重页面偶发起播失败的主因。
+          let tries = 30
+          const waitLoaded = () => {
+            if (started) return
+            if (loaded() || tries <= 0) {
+              start()
+              return
+            }
+            tries--
+            setTimeout(waitLoaded, 100)
           }
-          tries--
           setTimeout(waitLoaded, 100)
         }
-        setTimeout(waitLoaded, 100)
+      }
+      if (needRebuild) {
+        try { existing.destroy() } catch (e) { /* ignore */ }
+        jessibucaPlayer[this._uid] = null
+        // 旧实例 destroy 会异步摘除其 DOM；等一拍再建新引擎，避免新 video 被旧清理带走。
+        const seq = (this._playSeq = (this._playSeq || 0) + 1)
+        setTimeout(() => { if (seq === this._playSeq) beginPlay() }, 50)
+      } else {
+        this._playSeq = (this._playSeq || 0) + 1
+        beginPlay()
       }
     },
     pause() {
@@ -376,7 +393,7 @@ export default {
 <style scoped lang="scss">
 @import '@/styles/variables.scss';
 
-.jessibuca-container { position: relative; background: $playerStageBg; }
+.jessibuca-container { position: relative; background: transparent; }
 
 /* 悬浮玻璃胶囊控制条 */
 .buttons-box {
@@ -410,7 +427,7 @@ export default {
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
-.jbtn:hover { background: $playerCtrlHover; color: $surface; }
+.jbtn:hover { background: $playerCtrlHover; color: $brandBlue; }
 .jbtn-text {
   color: $playerCtrlTextSub;
   font-size: 12px;

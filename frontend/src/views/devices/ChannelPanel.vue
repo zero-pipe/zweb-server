@@ -89,8 +89,6 @@
         @current-change="loadList"
         @size-change="onSizeChange"
       />
-
-      <PlayerDialog :visible.sync="playerVisible" :channel="playerChannel" />
     </div>
   </div>
 </template>
@@ -98,7 +96,6 @@
 <script>
 import { listDeviceChannels } from '@/api/device'
 import { updateChannel } from '@/api/channel'
-import PlayerDialog from '@/components/player/PlayerDialog.vue'
 import { getDictItems } from '@/utils/dict'
 
 const KIND_LABELS = {
@@ -137,7 +134,6 @@ const DIRECTION_OPTIONS = [
 
 export default {
   name: 'ChannelPanel',
-  components: { PlayerDialog },
   props: {
     device: { type: Object, default: () => ({}) }
   },
@@ -151,9 +147,7 @@ export default {
       page: 1,
       count: 15,
       query: '',
-      channelTypeOptions: [],
-      playerVisible: false,
-      playerChannel: {}
+      channelTypeOptions: []
     }
   },
   computed: {
@@ -223,8 +217,8 @@ export default {
         .catch(() => {})
     },
     play(row) {
-      this.playerChannel = { id: row.id, name: row.name || '', role: row.streamRole || '' }
-      this.playerVisible = true
+      // 全局播放器模块（components/player），与本页解耦。
+      this.$player.open({ id: row.id, name: row.name || '', role: row.streamRole || '' })
     }
   }
 }

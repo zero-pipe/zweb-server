@@ -8,8 +8,18 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"zweb-server/internal/domain/user"
-	"zweb-server/internal/infrastructure/token"
 )
+
+// fakeIssuer 以最小实现替代 infrastructure 的 JWT 签发器，
+// 保证 application 单测不反向依赖 infrastructure（分层白名单）。
+type fakeIssuer struct{}
+
+func (fakeIssuer) Issue(claims map[string]any, expireAt time.Time) (string, error) {
+	if _, ok := claims["username"]; !ok {
+		return "", nil
+	}
+	return "fake-token", nil
+}
 
 type fakeRepo struct {
 	cred     *user.Credentials
@@ -58,7 +68,7 @@ func newSvc(t *testing.T, pw string, enabled bool) (*Service, *fakeRepo) {
 		User:         &user.User{ID: 1, Username: "admin", Enabled: enabled, RoleID: 1},
 		PasswordHash: string(hash),
 	}}
-	issuer := token.NewIssuer("test-secret")
+	issuer := fakeIssuer{}
 	return NewService(repo, issuer, time.Hour), repo
 }
 

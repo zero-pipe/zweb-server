@@ -44,8 +44,6 @@
           </template>
         </el-table-column>
       </el-table>
-
-      <PlayerDialog :visible.sync="playerVisible" :channel="playerChannel" />
     </div>
   </div>
 </template>
@@ -53,17 +51,13 @@
 <script>
 import { listMediaSessions } from '@/api/media'
 import { stopLive } from '@/api/channel'
-import PlayerDialog from '@/components/player/PlayerDialog.vue'
 
 export default {
   name: 'MediaSession',
-  components: { PlayerDialog },
   data() {
     return {
       loading: false,
-      list: [],
-      playerVisible: false,
-      playerChannel: {}
+      list: []
     }
   },
   mounted() {
@@ -84,8 +78,7 @@ export default {
         .finally(() => { this.loading = false })
     },
     play(row) {
-      this.playerChannel = { id: row.channelId, name: row.channelName || '' }
-      this.playerVisible = true
+      this.$player.open({ id: row.channelId, name: row.channelName || '' })
     },
     copy(row) {
       const url = row.urls && row.urls.flv

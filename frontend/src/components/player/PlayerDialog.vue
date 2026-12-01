@@ -20,15 +20,24 @@
     </div>
 
     <div class="zpd-body">
-      <div class="zpd-stage">
-        <div v-if="loading" class="zpd-mask">
-          <i class="el-icon-loading zpd-spin" />
-          <div>正在邀请设备推流…</div>
+      <div class="zpd-stage" :class="{ 'is-live': playing }">
+        <!-- 浅色加载态：与整体浅色界面一致，避免"黑屏等待"的突兀感 -->
+        <div v-if="loading" class="zpd-loading">
+          <div class="zpd-ring">
+            <i class="el-icon-video-camera" />
+          </div>
+          <div class="zpd-loading-title">{{ isVod ? '正在打开录像…' : '正在连接设备…' }}</div>
+          <div class="zpd-loading-sub">
+            {{ channel.name || (isVod ? '录像回放' : '实时预览') }}
+            <span>首次打开可能需要几秒</span>
+          </div>
+          <div class="zpd-bars"><span /><span /><span /></div>
         </div>
-        <div v-else-if="error" class="zpd-mask zpd-error">
-          <i class="el-icon-warning-outline" />
-          <div class="zpd-msg">{{ error }}</div>
-          <el-button size="small" type="primary" @click="start">重试</el-button>
+        <div v-else-if="error" class="zpd-error-card">
+          <div class="zpd-error-icon"><i class="el-icon-warning-outline" /></div>
+          <div class="zpd-error-title">暂时无法播放</div>
+          <div class="zpd-error-msg">{{ error }}</div>
+          <el-button size="small" type="primary" icon="el-icon-refresh-right" @click="start">重新连接</el-button>
         </div>
         <Jessibuca
           ref="player"
@@ -68,6 +77,8 @@ export default {
       error: '',
       streamUrl: '',
       playing: false,
+      awaitingFirstFrame: false,
+      startTimer: null,
       clock: localClock(),
       clockTimer: null,
       hbTimer: null
@@ -89,18 +100,37 @@ export default {
         this.stopClock()
       }
     },
+    // 播放器作为全局模块后，允许在弹窗已打开时切换通道（如从地图换设备）。
+    // 先释放旧直播会话，再起新流；首次打开由 visible watcher 负责，避免双起流。
+    channel: {
+      handler(next, prev) {
+        if (!this.visible || this.isVod) return
+        const active = this.loading || this.playing || !!this.streamUrl
+        if (!active) return
+        const nid = next && next.id
+        if (!nid || !prev || nid === prev.id) return
+        if (prev.id) stopLive(prev.id, { role: prev.role || '' }).catch(() => {})
+        this.start()
+      },
+      deep: true
+    },
     directUrl(val) {
-      // 点播模式切换片段：直接换 url，Jessibuca watch 会自动重播。
+      // 点播模式切换片段：清空再赋值，确保即使新旧地址相同也触发 Jessibuca 重播。
       if (this.visible && this.isVod && val) {
         this.error = ''
         this.playing = false
-        this.streamUrl = val
+        this.loading = true
+        this.awaitingFirstFrame = true
+        this.armStartTimeout()
+        this.streamUrl = ''
+        this.$nextTick(() => { this.streamUrl = val })
       }
     }
   },
   beforeDestroy() {
     this.stopClock()
     this.stopHeartbeat()
+    this.clearStartTimeout()
   },
   methods: {
     startClock() {
@@ -134,6 +164,8 @@ export default {
           if (url && url !== this.streamUrl) {
             this.streamUrl = url
             this.loading = true
+            this.awaitingFirstFrame = true
+            this.armStartTimeout()
           }
         })
         .catch(() => {
@@ -147,6 +179,8 @@ export default {
         this.error = ''
         this.playing = false
         this.loading = true
+        this.awaitingFirstFrame = true
+        this.armStartTimeout()
         this.streamUrl = ''
         this.$nextTick(() => { this.streamUrl = this.directUrl })
         return
@@ -156,24 +190,55 @@ export default {
       this.streamUrl = ''
       this.loading = true
       this.playing = false
+      this.awaitingFirstFrame = true
+      this.armStartTimeout()
       startLive(this.channel.id, { role: this.channel.role || '' })
         .then((res) => {
           const url = res && res.urls && res.urls.flv
           if (!url) throw new Error('上游未返回播放地址')
           this.streamUrl = url
-          this.loading = false
+          // 保持加载态直到首帧出画（onPlayStatus），避免"地址已拿到但还没画面"的空白期。
           this.startHeartbeat()
         })
         .catch((e) => {
+          this.clearStartTimeout()
+          this.awaitingFirstFrame = false
           this.loading = false
           this.error = (e && e.message) || '拉流失败'
         })
     },
+    // 起流看护：长时间未出画则给出可重试的提示，而不是无限转圈。
+    armStartTimeout() {
+      this.clearStartTimeout()
+      this.startTimer = setTimeout(() => {
+        this.startTimer = null
+        if (!this.visible || !this.awaitingFirstFrame) return
+        this.awaitingFirstFrame = false
+        this.loading = false
+        this.error = '设备暂未响应当前无画面，请重试'
+      }, 25000)
+    },
+    clearStartTimeout() {
+      if (this.startTimer) {
+        clearTimeout(this.startTimer)
+        this.startTimer = null
+      }
+    },
     onPlayStatus(playing) {
       this.playing = playing
-      if (playing) this.loading = false
+      if (playing) {
+        this.awaitingFirstFrame = false
+        this.clearStartTimeout()
+        this.error = ''
+        this.loading = false
+      } else if (!this.awaitingFirstFrame) {
+        // 用户主动暂停/停止：退出加载态；重建引擎过程中的 pause 不算（仍在等首帧）。
+        this.loading = false
+      }
     },
     onClosed() {
+      this.clearStartTimeout()
+      this.awaitingFirstFrame = false
       this.stopHeartbeat()
       if (!this.isVod && this.channel && this.channel.id) {
         stopLive(this.channel.id, { role: this.channel.role || '' }).catch(() => {})
@@ -268,23 +333,96 @@ export default {
     aspect-ratio: 16 / 9;
     border-radius: 12px;
     overflow: hidden;
-    background: $playerStageBg;
+    background: $playerStageIdleBg;
+    border: 1px solid $playerStageIdleBorder;
     box-shadow: $playerStageShadow;
     line-height: 0;
+    transition: background 0.3s ease, border-color 0.3s ease;
+    &.is-live {
+      background: $playerStageLiveBg;
+      border-color: transparent;
+    }
   }
   .zpd-stage .jessibuca-container { border-radius: 12px; }
 
-  .zpd-mask {
+  // 浅色加载态：品牌色旋转环 + 设备名 + 呼吸条，替代深色遮罩转圈
+  .zpd-loading {
     position: absolute; inset: 0; z-index: 2;
     display: flex; flex-direction: column;
     align-items: center; justify-content: center;
-    gap: 12px; color: $playerMaskText; font-size: 14px;
-    background: $playerMaskBg;
+    gap: 10px;
+    background: transparent;
     line-height: 1.5;
-    .zpd-spin { font-size: 26px; }
-    &.zpd-error { color: $playerErrorText; }
-    .zpd-msg { max-width: 520px; text-align: center; }
+    .zpd-ring {
+      position: relative;
+      width: 58px; height: 58px;
+      display: flex; align-items: center; justify-content: center;
+      border-radius: 50%;
+      color: $playerRing;
+      font-size: 24px;
+      background: $surface;
+      box-shadow: 0 10px 28px $playerRingSoft, inset 0 0 0 1px rgba(26, 115, 232, 0.08);
+      &::before {
+        content: '';
+        position: absolute; inset: -5px;
+        border-radius: 50%;
+        background: conic-gradient($playerRing 0deg, rgba(26, 115, 232, 0.06) 120deg, rgba(26, 115, 232, 0) 240deg);
+        mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+        animation: zpd-spin 1.1s linear infinite;
+      }
+    }
+    .zpd-loading-title {
+      margin-top: 6px;
+      font-size: 15px; font-weight: 600; color: $playerLoadingText;
+    }
+    .zpd-loading-sub {
+      font-size: 12px; color: $playerLoadingHint;
+      max-width: 70%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      span { margin-left: 8px; opacity: 0.75; }
+    }
+    .zpd-bars {
+      display: flex; gap: 5px; margin-top: 8px;
+      span {
+        width: 22px; height: 4px; border-radius: 2px;
+        background: $playerRing; opacity: 0.25;
+        animation: zpd-bar 1.2s ease-in-out infinite;
+        &:nth-child(2) { animation-delay: 0.15s; }
+        &:nth-child(3) { animation-delay: 0.3s; }
+      }
+    }
   }
+
+  // 浅色错误卡片：保留重试入口
+  .zpd-error-card {
+    position: absolute; inset: 0; z-index: 2;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 8px;
+    background: $playerStageIdleBg;
+    line-height: 1.5;
+    .zpd-error-icon {
+      width: 52px; height: 52px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 24px; color: $playerErrorText;
+      background: $playerErrorSoft;
+    }
+    .zpd-error-title { font-size: 15px; font-weight: 600; color: $playerLoadingText; }
+    .zpd-error-msg {
+      max-width: 70%; text-align: center;
+      font-size: 12px; color: $playerErrorHint;
+    }
+    .el-button { margin-top: 6px; }
+  }
+}
+
+@keyframes zpd-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes zpd-bar {
+  0%, 100% { opacity: 0.25; transform: scaleX(0.7); }
+  50% { opacity: 0.9; transform: scaleX(1); }
 }
 
 @keyframes zpd-pulse {

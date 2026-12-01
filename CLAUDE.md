@@ -14,6 +14,9 @@
 - **预览 + 录制与回放（E 切片）**：GB/ONVIF 预览取流 + Jessibuca 弹窗播放器（ONVIF 经 ZMS `proxy/add` RTSP 拉流代理）；媒体/存储节点与会话；**设备维度连续录制**（复用预览→ZCS 拉流落 PS）+ 云端录像按通道按天时间轴回放（ZCS HTTP-FLV）
 - **C 目录与归属**：行政区划 / 业务分组（自关联树）+ 目录挂载 `zws_catalog`（多态，target_type=device/channel）+ 设备-区域挂载（增删随设备级联清理）+ 一键建树（内嵌 civilcode）/ 区划编码映射；`/region`、`/group` 页
 - **C+ 目录体验改造与级联地基**：统一 20 位国标码解析模块 `domain/gbcode`；业务分组码=20 位国标节点码（根 215 / 子 216，自动生成）；区划码校验（2/4/6/8 级联）；节点移动（同树、防环）；GB 目录上报字段落 `channel_ext`（civil_code/gb_parent_id/gb_business_group）+ 可开关自动按区划挂载（`gb_sip_config.auto_mount_catalog`）；无码设备自动分配国标码（`zws_gb_code_seq` 原子取号）；`/catalog/preview` 国标目录预览；前端「名称优先、编码折叠」+ 移动/预览交互。**未做**真实级联信令（注册/目录推送）
+- **前端复用模块**：播放器升级为全局单例插件 `this.$player.open/openUrl`（单弹窗、浅色加载态持续到首帧、换通道/换地址重建播放引擎）；电子地图画布抽为可复用 `components/map/MapCanvas.vue`，`/map` 只做编排
+
+**后续规划（未开始）**：国标级联（上级/下级平台注册与目录推送，协议库已带 `cascade.Client`）+ 设备接入插件化（收敛 `preview.create`/`access` 的协议分支到 `channeldrv.Registry`，见 `docs/zws本体模型.md` §2「扩展点与后续规划」）
 
 **路线图**（详见 `docs/zws本体模型.md` §2 设备接入实施计划）：
 

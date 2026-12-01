@@ -13,6 +13,7 @@
   - 3. ER 图
 - **§2 设备接入实施计划**
   - 分批（每批独立验收，可真机验证）
+  - 扩展点与后续规划（国标级联 / 设备接入插件）
   - 关键技术决策
 - **§3 前端规范（视觉 / 布局 / 菜单）**
   - 1. 设计令牌（颜色 / 字体 / 圆角 / 阴影）
@@ -578,6 +579,40 @@ erDiagram
 > 播放器边界：**web 播放器**（本项目 `frontend/src/components/player/`，批次 5）只做播放；
 > **客户端播放器**独立，经协议接口使用预览/云台/预置位。二者共用后端 `channeldrv.Driver`。
 
+### 扩展点与后续规划（国标级联 / 设备接入插件）
+
+> 本节回答“后面加东西好不好加”。约定：新增**接入协议**算“设备接入插件”；**国标级联**是独立业务能力，不混入现有协议驱动。
+
+**已有可复用的地基**
+- 协议驱动抽象：`channeldrv.Driver`（play/stop/ptz/预置位/capabilities）+ `EventDriver/EventSink` + `Registry`（协议→驱动）。新增协议先实现该接口，业务层不感知实现。
+- 接入侧扩展接口：`access.Sender`（SIP 发送）、`access.ONVIF`（同步/订阅）、`preview.ONVIFStreamer`（取流地址），均由 `cmd/server` 适配注入，可替换为其它协议适配器。
+- 编码与目录：`domain/gbcode`（20 位国标码解析/生成/取号）+ `catalog.BuildCatalog()`（region/group/channel → 国标目录树视图），级联目录推送直接复用。
+- 级联协议库：`3rdpart/gb28181-go` 自带 `cascade.Client`（向上级平台 REGISTER/Digest/Keepalive/Unregister、`SendCatalogNotify`）与 `manscdp` 目录/查询报文构建。
+
+**加“设备接入插件”的步骤（按现状）**
+1. `domain/device` 新增协议常量；`device` 创建入参按需扩展（参照 `ONVIFInput`）。
+2. 实现 `channeldrv.Driver`（必要时 + `EventDriver`），在 `cmd/server` 注册进 `Registry`。
+3. 接入同步/订阅：实现与 `access.ONVIF` 对应的小接口，在 `main` 注入；`access.Sync/SetSubscription` 按协议分发。
+4. 若取流方式不同：`preview.create` 增加分支（见下方“待收敛”），或把取流下沉到驱动。
+5. 前端：`device_type`/协议下拉、能力矩阵种子（`zws_protocol_operation`）、必要的配置页；登记 §5 页面矩阵。
+
+**待收敛的结构性缺口（加插件前建议先做，属于重构而非新功能）**
+- `preview.create()` 仍用 `switch binding.Protocol` 分支（GB INVITE / ONVIF 代理），新增协议必须改预览核心；建议把“取流地址/代理拉起”下沉到 `channeldrv.Driver`，由 `Registry` 分发。
+- `access.Sync/SetSubscription` 用 `if 协议==ONVIF else GB`；建议提炼 `Connector` 接口（Sync/SetSubscription/OnDeviceDeleted），按协议注册，避免每个新协议改 access。
+- 订阅状态表 `zws_event_subscription.protocol` 与能力矩阵目前只覆盖 GB/ONVIF；新协议需补种子与前端能力展示。
+- 预览会话结构体含 GB/ONVIF 专属字段（`gbDeviceID/profileToken/proxyKey`）；收敛到驱动后应改为驱动侧会话对象。
+
+**国标级联（上级/下级平台）实施建议**
+- 边界：**本期不做**，不改变现有“设备接入”协议驱动结构；级联是平台间信令，单独成批。
+- 表（落实时按 SSOT 三处同步，建议 G 切片，独立表 `zws_gb_platform`）：方向（上级/下级）、平台国标 ID/域/IP/端口、本地身份 ID、鉴权账号密码、传输（UDP/TCP）、注册周期与心跳、状态与最近心跳时间、启停开关。
+- 下级→本平台：复用现有 SIP 服务端 REGISTER 鉴权与心跳；目录查询（`session/query`）返回 `catalog.BuildCatalog()` 生成的 XML；订阅/位置/报警沿用现有 D 切片落库。
+- 本平台→上级：用 `cascade.Client` REGISTER/Keepalive；目录变更（增删设备/通道、区划分组）触发 `SendCatalogNotify`；上级 INVITE 需转成本地预览（ZMS 取流）或转下级 INVITE。
+- 媒体：级联不新增存储；点播仍走 ZMS，推送上级按对端要求（RTP/PS 或 RTSP 代理）。
+- 目录范围：以 `zws_catalog` 挂载或 `channel_ext.gb_parent_id` 为准，允许按区划/分组子树选择上报范围；无码设备沿用 `zws_gb_code_seq` 自动分配。
+- 前端：新增 `/cascade` 页（平台列表 + 启停 + 注册状态/最近心跳 + 目录范围），登记 §5 后再实现。
+
+
+
 ### 关键技术决策
 
 - **协议库复用**：`3rdpart/gb28181-go`（独立 module，本地 replace）、`3rdpart/onvif-go`（包内路径已改为 `zweb-server/3rdpart/onvif-go`；批次 4 修正 PullMessages 对标准 `wsnt:Message > tt:Message` 嵌套形态的解析）。
@@ -686,8 +721,19 @@ erDiagram
 
 ### 7. 独立前端模块
 
-- **地图模块** `frontend/src/components/map/`：基于 OpenLayers（`ol`）。共享底图/坐标模块 `olMapBase.js`：默认**高德 XYZ 瓦片（免 key，GCJ02）**，可传 `tileUrl` 覆盖；设备坐标一律按 **WGS84 存储**，展示前 `wgs84→gcj02`、选点回填前 `gcj02→wgs84`。电子地图页 `/map` 与设备编辑「地图选点」(`MapPicker.vue`) 共用同一套底图与换算，**禁止各页各写一套地图**。
-- **播放器模块** `frontend/src/components/player/`：**web 播放器只做播放**（批次 5）。**云台/预置位不做进 web 播放器**——由独立客户端播放器经后端协议接口使用。播放/停止对接外部 ZMS 媒体服务器。
+**原则：页面只做业务编排，播放与地图一律复用下列模块，禁止在页面里各写一套。**
+
+- **播放器模块** `frontend/src/components/player/`（全局单例插件）
+  - 入口：`this.$player.open({ id, name, role })` 播放通道实时流；`this.$player.openUrl(url, title)` 播放直链（云端录像等点播）；`this.$player.close()`。
+  - 结构：`index.js` 用 `Vue.observable` 维护唯一播放状态并注册为插件（`main.js` 中 `Vue.use`）；`PlayerHost.vue` 只挂一次（`layout/components/AppMain.vue`），负责把状态绑定到 `PlayerDialog`；`PlayerDialog.vue` 是唯一弹窗；`Jessibuca.vue` 是唯一播放引擎。
+  - 页面**不得**再自带 `PlayerDialog`/播放状态（历史上各页各持一份，切换页面会丢弹窗、关不干净流）。
+  - 弹窗已打开时可换通道（全局模块覆盖同一弹窗）：先 `live/stop` 旧通道，再起新流；换地址/换实例必须重建播放引擎（同一引擎直接 `play(newUrl)` 会留下“有数据无解码”的假死 MSE）。
+  - **加载态必须浅色**：与整体浅色界面一致（品牌色旋转环 + 设备名 + 呼吸条），**出首帧前一直保持加载态**；出画后舞台才切深色（`.is-live`）。25s 未出画转错误卡片（可重试），不得无限转圈，也不得在地址拿到就把加载态收掉。
+- **地图模块** `frontend/src/components/map/`
+  - `MapCanvas.vue`：可复用 OpenLayers 画布。props `devices / selectedId / typeLabels / center / zoom`；emit `marker-click`；方法 `focus(dev) / fitAll() / setView(center, zoom) / getCenter() / getZoom() / updateSize()`；内置悬浮信息卡（名称/编号/类型/通道数/状态）。只负责打点与交互，**不做取流与页面布局**。
+  - `/map` 页面组合“左侧目录树 + 工具栏 + 图例 + `MapCanvas`”，点位点击后自行取通道并调 `this.$player.open`。
+  - 底图/坐标共享 `olMapBase.js`：默认**高德 XYZ 瓦片（免 key，GCJ02）**，可传 `tileUrl` 覆盖；设备坐标一律按 **WGS84 存储**，展示前 `wgs84→gcj02`、选点回填前 `gcj02→wgs84`。设备编辑「地图选点」(`MapPicker.vue`) 共用同一套底图与换算，**禁止各页各写一套地图**。
+- **web 播放器只做播放**（批次 5）。**云台/预置位不做进 web 播放器**——由独立客户端播放器经后端协议接口使用。播放/停止对接外部 ZMS 媒体服务器。
 
 ### 8. 电子地图设备图标规范
 
@@ -990,12 +1036,13 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 #### 弹窗播放器（web，纯播放）与 /mediaSession 媒体会话
 
-> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。通用播放组件 `components/player/Jessibuca.vue`，引擎 **Jessibuca**（HTTP-FLV 走 MSE；WS-FLV 走 wasm），沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
+> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。播放器为**全局单例模块**（见 §3.7）：页面统一 `this.$player.open({id,name,role})` 调起（点播直链用 `openUrl`），全站只有一个 `PlayerDialog` 实例。引擎 **Jessibuca**（HTTP-FLV 走 MSE；WS-FLV 走 wasm），沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
 > 取流链路：`POST /api/v1/channels/:id/live/start` → 选在线媒体节点→`rtp/open`→SIP INVITE→返回 `urls`（`flv/hls/rtsp/whep/ws`）。URL 规则：`http://<节点IP>:<httpPort>/live/<设备内码>_<通道内码>.flv`。关闭弹窗 → `POST /api/v1/channels/:id/live/stop`（BYE + 关 RTP + 关流）。
 > 依赖：在线媒体节点（ZMS）、GB28181 设备在线、`gb_sip_config` 已配置。
 
-- 组件：`PlayerDialog.vue`（el-dialog 封装）供所有入口复用：通道列表、媒体会话页。
-- 弹窗头：LIVE/IDLE 状态 + 通道名 + 码率；播放区 16:9，加载/错误/重试态。
+- 组件：`index.js`（`$player` 插件 + 状态）+ `PlayerHost.vue`（挂在 AppMain）+ `PlayerDialog.vue`（唯一弹窗）+ `Jessibuca.vue`（唯一引擎）。页面不得自带弹窗/播放状态。
+- 弹窗头：LIVE/IDLE 状态 + 通道名 + 码率；播放区 16:9，**浅色加载态**（品牌色旋转环 + 进度条 + 提示文案）持续到首帧出画，之后舞台切深色；错误态为浅色卡片（说明 + 重新连接）。
+- 弹窗已打开时可换通道/换片段：先停旧直播会话，再重建播放引擎起新流；地址切换不得复用旧 MSE 实例。
 
 **/mediaSession 媒体会话（排障）**
 
@@ -1091,11 +1138,11 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 #### /map 电子地图（应用管理，实现）
 
-> OpenLayers 实现（与 `components/map/MapPicker.vue` 同栈，禁止各页各写地图）。底图为**高德 XYZ 瓦片（免 key）**，坐标系 GCJ02；设备坐标按 WGS84 存储，展示前 `wgs84→gcj02` 纠偏。
+> OpenLayers 实现。地图画布为可复用模块 `components/map/MapCanvas.vue`（与 `MapPicker.vue` 共用 `olMapBase.js`，禁止各页各写地图）。底图为**高德 XYZ 瓦片（免 key）**，坐标系 GCJ02；设备坐标按 WGS84 存储，展示前 `wgs84→gcj02` 纠偏。
 > 数据来源：`GET /api/v1/map/devices`（device ⋈ device_ext 中有经纬度的设备：id/名称/编号/类型/在线/经纬度/地址/通道数）。
 
-- 布局：全屏地图 + 左上工具条（搜索名称/编号、只看在线、刷新、已定位/显示计数）+ 左下在线/离线图例 + 右上设备信息卡。
-- 交互：有经纬度的设备按在线(绿)/离线(灰)打点；点击标记弹出信息卡（名称/编号/类型/地址/通道数/状态），操作 **预览**（取该设备首个视频通道，弹窗复用 `PlayerDialog`）与 **定位**；加载后自动缩放到全部标记范围。
+- 布局：左侧目录树（行政区划 / 业务分组，懒加载，点设备定位）+ 右侧地图画布；右上工具条（搜索名称/编号、只看在线、刷新、设为默认中心、已定位/显示计数）+ 左下图例（在线/离线）。
+- 交互：有经纬度的设备按类型图标打点（在线/离线/选中四态）；**hover 显示设备信息卡**（名称/编号/类型/通道数/状态）；**点击点位** → 取该设备视频通道（多通道优先在线通道、主码流）→ 调起全局播放器 `this.$player.open`；离线设备直接提示不打开播放器；加载后自动缩放到全部标记范围（已保存默认中心时优先用默认中心）。
 - 空态：无定位设备时地图为空，工具栏计数显示 0（不额外弹提示）。
 - 说明：设备经纬度在「设备接入」新增/编辑的地图选点回填后即可在地图显示。
 
