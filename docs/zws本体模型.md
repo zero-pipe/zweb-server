@@ -105,6 +105,7 @@
 > 不变量：通道归属只认 `zws_catalog`（C 切片）；`channel_ext.gb_json` 是协议原始存档，禁止用于归属查询。
 
 **`zws_device_ext` / `zws_channel_ext`**：经纬度、地图层级、PTZ 类型、方位、`gb_json`、`extra_json` 等易变信息（与主表 1:1）。
+> `zws_channel_ext` 另存 GB 目录上报的归一化字段：`civil_code`（区划码）、`gb_parent_id`（设备上报父节点，可 `/` 分隔多值）、`gb_business_group`（业务分组码）。三者**只用于自动挂载推导与未来级联推送**，不参与归属查询（归属唯一事实源仍是 `zws_catalog`）。
 
 **`zws_stream_profile` 码流**：`(channel_id, role)` 唯一，`role ∈ main/sub/third`（主/子/第三码流）；`selector_json` 存协议选择器（ONVIF：`{"profileToken":"…","videoSourceToken":"…"}`；事件按通道 `external_key` 归属，预览按 `role` 选择 profile）。
 
@@ -115,7 +116,15 @@
 
 #### 2.4 G 切片：国标 SIP 配置
 
-**`zws_gb_sip_config`**（单行 id=1）：`ip/port/domain/device_id/password/alarm/require_pre_register/transport/stream_mode`。批次 3 起 SIP 服务器从此表读配置。
+**`zws_gb_sip_config`**（单行 id=1）：`ip/port/domain/device_id/password/alarm/require_pre_register/transport/stream_mode/auto_mount_catalog`。批次 3 起 SIP 服务器从此表读配置。
+`auto_mount_catalog`（默认 0）：设备上报目录（Catalog）时，按通道上报的 `CivilCode` 自动补齐区划树并把设备/通道挂到区划节点；关闭则只落库不挂载。
+
+**`zws_gb_code_seq` 国标编码序号分配**（原子自增，服务端本地设备/通道编码生成用）
+
+- `prefix VARCHAR(14)` **PK**：编码前缀 = 中心(8) + 行业(2) + 类型(3) + 网络(1)
+- `next_seq BIGINT`：下一个可用序号（按 prefix 原子取号，事务内 `SELECT … FOR UPDATE`）
+- `update_time VARCHAR(50)`
+- 用途：GB 设备/通道已有上报码，不生成；ONVIF/自建设备无国标码时，按本表取 6 位序号拼出 20 位（`gbcode.New`）。前缀来源 `zws_gb_sip_config.device_id[:10]`；SIP 未配置则不生成。
 
 #### 2.5 G 切片：数据字典（第 2 批）
 
@@ -249,27 +258,38 @@
 #### 2.9 C 切片：目录与归属（行政区划 / 业务分组 / 目录挂载）
 
 > 本期实现。归属**唯一事实源**为 `zws_catalog`（多态多挂载）；`zws_region` / `zws_group` 各自自关联成树。
-> 旧工程「目录归属查 `channel_ext.gb_json` / civilCode 存通道扩展」的模式**不复制**。
+> 旧工程「目录归属查 `channel_ext.gb_json` / civilCode 存通道扩展」的模式**不复制**（`civil_code` 等上报字段只作自动挂载/级联推导）。
+> 不设「资源组」第三棵树：区划（组织位置）+ 业务分组（业务归属）两棵树已覆盖旧平台的全部实际用途。
+
+**编码总则（唯一解析入口 `internal/domain/gbcode`）**
+
+- 20 位：中心(8) + 行业(2) + 类型(3) + 网络(1) + 序号(6)；类型 `200`=平台、`215`=业务分组、`216`=虚拟组织、`131`=摄像机，类型 `<200` 为通道类。
+- 解析/生成/类型判定一律走 `gbcode.Decode / TypeCode / IsGroupNode / IsChannel / New`，**禁止业务代码散落 substring**。
+- 交互原则：**名称优先、编码折叠**——树/列表主显名称，编码放副文本/悬浮提示；编码默认自动生成，仅在「高级」里允许覆盖；用户无需记忆国标码。
 
 **`zws_region` 行政区划（自关联树）**
 
 - `id` BIGINT PK AI；`parent_id` BIGINT NULL，FK→`zws_region(id)` **ON DELETE SET NULL**
-- `code` VARCHAR(20) **UNIQUE**（区划码，如 `110101`）；`name` VARCHAR(128)；`sort` INT 默认 0
+- `code` VARCHAR(20) **UNIQUE**（区划码，**纯数字，长度 ∈ {2,4,6,8}**）；`name` VARCHAR(128)；`sort` INT 默认 0
 - `create_time / update_time VARCHAR(50)`
 - 索引 `idx_region_parent(parent_id)`。
+- 校验：根节点 2 位；子节点**以父节点编码为前缀**且长度 = 父 + 2（省 2 → 市 4 → 区 6 → 基层 8）。8 位为基层自编号，用户可自定后两位。国标目录节点直接用该原始区划码。
 - 「一键建树」按区划编码自动补齐上级链路（数据源 `internal/domain/civilcode`，已内嵌）。
+- 「移动节点」：仅允许同树内改 `parent_id`；目标不得为自身或子树成员；编码不随移动自动重算（编码即身份），前后端提示。
 
 **`zws_group` 业务分组（自关联树）**
 
 - 结构同 `zws_region`：`id / parent_id(FK→zws_group SET NULL) / code(VARCHAR(20) UNIQUE) / name / sort / 时间`。
-- 业务分组码为本工程内部编码，不等同国标 215/216 节点码。
+- `code` 即 **20 位国标节点码**：根节点类型 `215`（业务分组），子节点类型 `216`（虚拟组织）；默认按 `gbcode.New` 自动生成，允许高级覆盖，但覆盖值必须通过 `gbcode.IsGroupNode` 校验且不入重。
+- 「所属业务分组（215 根）」由祖先链推导（沿 `parent_id` 上溯到根），**不冗余落列**，避免移动/改码后不一致；级联推送时按需计算。
+- 移动规则同区划。
 
 **`zws_catalog` 目录挂载（多态多挂载）**
 
 - `id` BIGINT PK AI
 - `region_id` BIGINT NULL，FK→`zws_region` **ON DELETE CASCADE**
 - `group_id` BIGINT NULL，FK→`zws_group` **ON DELETE CASCADE**
-- `target_type` VARCHAR(16)（`device` / `channel`，本期只用 `device`）
+- `target_type` VARCHAR(16)（`device` / `channel`；手动挂载与 ONVIF 用 `device`，自动挂载按 GB 上报区划挂 `channel`）
 - `target_id` BIGINT（多态，应用层保证对象存在）
 - `sort` INT 默认 0；`create_time VARCHAR(50)`
 - 唯一键：`uk_catalog_region(region_id,target_type,target_id)`、`uk_catalog_group(group_id,target_type,target_id)`（NULL 互不冲突）。
@@ -279,12 +299,20 @@
   删设备时在 `DeviceRepository.DeleteDevice` 事务内一并删除 `(target_type='device' AND target_id=设备id)` 与该设备各通道的
   `(target_type='channel' AND target_id∈通道ids)` 行；删区划/分组节点时其 catalog 行由 FK `ON DELETE CASCADE` 自动清除（不删设备本身）。
 
+**自动挂载（`auto_mount_catalog` 开关）**
+
+- GB 目录上报时把 `CivilCode` / `ParentID` / `BusinessGroupID` 归一化落 `zws_channel_ext`（见 §2.2）。
+- 开关开启：按 `civil_code` 经 `civilcode.Ancestors` 补齐区划树（同「一键建树」），并把该**通道**挂到对应区划节点（幂等，不覆盖用户手动挂载的其它节点）。
+- 业务分组挂载：仅当上报的 `gb_business_group` 已存在于本平台分组树时挂载，不存在则不凭空造组（保守策略）。
+- 开关关闭：只落库，不建树、不挂载。
+
 **`zws_region_code_mapping` 区划→对外国标码映射（可空，单期仅配置）**
 
 - `region_id` BIGINT **PK**，FK→`zws_region` **ON DELETE CASCADE**
 - `gb_code` VARCHAR(20) NOT NULL（对外国标码，20 位数字；未配置则按默认规则推导）
 - `update_time VARCHAR(50)`
-- 本期只落配置并在 `/region` 页维护，供未来国标级联使用（级联本期不做）。
+- 推导规则：有映射用映射；无映射用 `gbcode.RegionNode(区划码)`（区划码补 8 位中心 + 行业 `00` + 类型 `216` + 网络 `0` + 序号 `000000`）。
+- 本期只落配置并在 `/region` 页维护，供未来国标级联使用（**真实 SIP 级联本期不做**）。
 
 #### 2.10 E 切片：录制与云端录像（按设备连续录制 + 云端录像回放）
 
@@ -828,8 +856,8 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 单行配置（`zws_gb_sip_config` id=1），表单页，**不涉及级联**（本次明确不做上级/下级平台级联）。
 
-- 字段：本机对外 IP / SIP 端口 / 国标域 / 平台国标编号 / 注册密码（留空不改）/ SIP 传输(UDP/TCP) / RTP 传输(UDP/TCP) / 订阅告警 / 预注册。
-- 保存后**需重启服务生效**（SIP 服务器在启动时读库装配）。
+- 字段：本机对外 IP / SIP 端口 / 国标域 / 平台国标编号 / 注册密码（留空不改）/ SIP 传输(UDP/TCP) / RTP 传输(UDP/TCP) / 订阅告警 / 预注册 / **自动按区划挂载**（设备上报目录时按区划建树并挂载，**即时生效、无需重启**）。
+- 保存后**需重启服务生效**（SIP 服务器在启动时读库装配；自动挂载开关除外）。
 - 接口：`GET /api/v1/gb-config`、`PUT /api/v1/gb-config`（密码不回填，留空表示不修改）。
 
 #### /devices 设备接入（第 2 批）
@@ -999,14 +1027,18 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 #### /region 行政区划 与 /group 业务分组（C 切片，实现）
 
-> 单页两栏：左 = 自关联目录树（懒加载），右 = 所选节点下**已挂载设备**列表。归属唯一事实源为 `zws_catalog`（target_type=device）。
-> 两页共用组件 `frontend/src/views/org/CatalogPage.vue`（`kind=region|group`），差异仅：区划额外有「一键建树」「编码映射」。
+> 单页两栏：左 = 自关联目录树（懒加载），右 = 所选节点下**已挂载设备**列表。归属唯一事实源为 `zws_catalog`（target_type=device；自动挂载用 channel，见 §2.9）。
+> 两页共用组件 `frontend/src/views/org/CatalogPage.vue`（`kind=region|group`），差异仅：区划额外有「一键建树」「编码映射」「国标目录预览」。
+> 展示原则：**名称优先、编码折叠**——树节点主显名称，编码作副文本（超长省略、悬浮可见），用户无需记忆国标码。
 
 **目录树（左栏）**
 
-- 懒加载（`GET /regions|/groups/children?parentId=`）；节点显示：名称 · 编码 · 挂载设备数（角标）。
-- 操作：新建根节点 / 新建子节点 / 编辑 / 删除（均针对当前选中节点）。
-  - 新建/编辑字段：编码（必填，表内唯一）、名称（必填）、排序。
+- 懒加载（`GET /regions|/groups/children?parentId=`）；节点显示：名称 · 编码（副文本）· 挂载设备数（角标）。
+- 操作：新建根节点 / 新建子节点 / 编辑 / 移动 / 删除（均针对当前选中节点）。
+  - 新建/编辑字段：编码、名称（必填）、排序。
+  - 区划编码：2/4/6/8 位数字，根 2 位、逐级 +2 且以父码为前缀；新建时按层级自动带入（省级选省、市级选市、区县选区县、基层选 2 位单位序号），也允许手填。
+  - 业务分组编码：20 位国标节点码，留空自动生成（根 215 / 子 216），高级可覆盖（须为 215/216 类型）。
+  - 移动：弹窗选新上级（懒加载同树，当前节点不可选；不能移到自身或下级）；编码不随移动改变，移动后提示。
   - 删除：二次确认含「下级节点一并删除；仅解除设备挂载，不删除设备」。删除区划节点时 catalog 挂载与编码映射由外键级联清除。
 
 **节点下设备（右栏）**
@@ -1020,14 +1052,15 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 **区划专属**
 
 - 一键建树：省/市/区县三级联选（`GET /regions/civil-codes?parent=`），确认后按区划编码自动补齐上级链路（已存在跳过，`POST /regions/from-civil-code`）。
-- 编码映射：维护「区划编码 → 对外 20 位国标码」（`GET/PUT /api/v1/regions/code-mappings`、`DELETE /regions/code-mappings/:id`）。本期仅落配置，供未来级联；页面不写级联范围说明。
+- 编码映射：维护「区划编码 → 对外 20 位国标码」（`GET/PUT /api/v1/regions/code-mappings`、`DELETE /regions/code-mappings/:id`）。未配置则按 `gbcode.RegionNode` 推导；供级联使用（页面不写级联范围说明）。
+- 国标目录预览：`GET /api/v1/catalog/preview` 展示区划（原始区划码）/ 业务分组（215/216）/ 区划下挂载通道三类条目（类型、名称、国标编号、上级编号、区划码、业务分组根）。
 
 **接口**
 
-- 通用：`GET /{regions|groups}/children`、`POST /{regions|groups}`、`PUT/DELETE /{regions|groups}/:id`、
+- 通用：`GET /{regions|groups}/children`、`POST /{regions|groups}`、`PUT/DELETE /{regions|groups}/:id`、`PUT /{regions|groups}/:id/parent`（移动，body `{parentId}`，空=根）、
   `GET /{regions|groups}/:id/devices`（分页）、`POST/DELETE /{regions|groups}/:id/devices`（挂载/解除，body `{deviceIds}`）。
-- 区划专属：`POST /regions/from-civil-code`、`GET /regions/civil-codes`、`GET/PUT /regions/code-mappings`、`DELETE /regions/code-mappings/:id`。
-- 删除设备时的 catalog 清理：`DeviceRepository.DeleteDevice` 事务内删除 `target_type=device` 及其通道的 `target_type=channel` 行（target 多态无外键，须应用层清理）。
+- 区划专属：`POST /regions/from-civil-code`、`GET /regions/civil-codes`、`GET/PUT /regions/code-mappings`、`DELETE /regions/code-mappings/:id`、`GET /catalog/preview`。
+- 删除设备时的 catalog 清理：`DeviceRepository.DeleteDevice` 事务内删除 `target_type=device` 及其通道的 `target_type=channel` 行；删除通道（含目录同步收敛删通道）时在事务内清理该通道的 `target_type=channel` 行（target 多态无外键，须应用层清理）。
 
 #### /user 用户列表（切片 G，实现）
 

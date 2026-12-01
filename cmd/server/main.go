@@ -73,6 +73,9 @@ func main() {
 	mapConfigRepo := persistence.NewMapConfigRepository(db)
 	roleRepo := persistence.NewRoleRepository(db)
 	accessTokenRepo := persistence.NewAccessTokenRepository(db)
+	gbCodeSeqRepo := persistence.NewGBCodeSeqRepository(db)
+	gbConfigSvc := gbconfigapp.NewService(gbCfgRepo)
+	catalogSvc := catalogapp.NewService(catalogRepo, gbCfgRepo)
 
 	// GB28181 SIP 服务器（读 zws_gb_sip_config；配置不全则跳过）。
 	var sender accessapp.Sender
@@ -103,6 +106,7 @@ func main() {
 	onvifSvc.SetLogger(log.Printf)
 
 	accessSvc := accessapp.NewService(deviceRepo, channelRepo, eventRepo, sender, onvifAccessAdapter{svc: onvifSvc})
+	accessSvc.SetCatalogAutomount(catalogAutomountAdapter{catalog: catalogSvc})
 	if sipMgr != nil {
 		sipMgr.SetHooks(accessSvc)
 		go func() {
@@ -188,16 +192,18 @@ func main() {
 		}
 	}()
 
-	deviceHandler := handler.NewDeviceHandler(deviceapp.NewService(deviceRepo))
+	deviceSvc := deviceapp.NewService(deviceRepo)
+	deviceSvc.SetGBAllocator(gbCodeAllocatorAdapter{cfg: gbConfigSvc, seq: gbCodeSeqRepo})
+	deviceHandler := handler.NewDeviceHandler(deviceSvc)
 	channelHandler := handler.NewChannelHandler(channelapp.NewService(channelRepo))
 	dictHandler := handler.NewDictHandler(dictapp.NewService(dictRepo))
 	accessHandler := handler.NewAccessHandler(accessSvc)
 	eventHandler := handler.NewEventHandler(eventSvc)
-	gbConfigHandler := handler.NewGBConfigHandler(gbconfigapp.NewService(gbCfgRepo))
+	gbConfigHandler := handler.NewGBConfigHandler(gbConfigSvc)
 	mediaHandler := handler.NewMediaHandler(mediaSvc)
 	previewHandler := handler.NewPreviewHandler(previewSvc)
 	recordHandler := handler.NewRecordHandler(recordSvc)
-	catalogHandler := handler.NewCatalogHandler(catalogapp.NewService(catalogRepo))
+	catalogHandler := handler.NewCatalogHandler(catalogSvc)
 	infraSvc := infraapp.NewService(
 		infraRepo, netprobe.New(), cfg,
 		configfile.New(*cfgPath),

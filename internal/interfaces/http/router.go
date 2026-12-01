@@ -145,6 +145,7 @@ func NewRouter(
 				regions.PUT("/code-mappings", catalogHandler.UpsertMapping)
 				regions.DELETE("/code-mappings/:id", catalogHandler.DeleteMapping)
 				regions.PUT("/:id", catalogHandler.RegionUpdate)
+				regions.PUT("/:id/parent", catalogHandler.RegionMove)
 				regions.DELETE("/:id", catalogHandler.RegionDelete)
 				regions.GET("/:id/devices", catalogHandler.RegionDevices)
 				regions.POST("/:id/devices", catalogHandler.RegionMountDevices)
@@ -155,11 +156,14 @@ func NewRouter(
 				groups.GET("/children", catalogHandler.GroupChildren)
 				groups.POST("", catalogHandler.GroupCreate)
 				groups.PUT("/:id", catalogHandler.GroupUpdate)
+				groups.PUT("/:id/parent", catalogHandler.GroupMove)
 				groups.DELETE("/:id", catalogHandler.GroupDelete)
 				groups.GET("/:id/devices", catalogHandler.GroupDevices)
 				groups.POST("/:id/devices", catalogHandler.GroupMountDevices)
 				groups.DELETE("/:id/devices", catalogHandler.GroupUnmountDevices)
 			}
+			// 国标目录预览（区划/分组/区划下挂载通道）。
+			api.GET("/catalog/preview", catalogHandler.CatalogPreview)
 
 			// G 切片：用户 / 角色 / 接入鉴权。
 			users := api.Group("/users")

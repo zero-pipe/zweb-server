@@ -34,13 +34,13 @@ type Group struct {
 
 // Node 树节点（region/group 通用展示模型，含是否有子、该节点挂载设备数）。
 type Node struct {
-	ID           int64  `json:"id"`
-	ParentID     *int64 `json:"parentId"`
-	Code         string `json:"code"`
-	Name         string `json:"name"`
-	Sort         int    `json:"sort"`
-	HasChildren  bool   `json:"hasChildren"`
-	DeviceCount  int64  `json:"deviceCount"`
+	ID          int64  `json:"id"`
+	ParentID    *int64 `json:"parentId"`
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Sort        int    `json:"sort"`
+	HasChildren bool   `json:"hasChildren"`
+	DeviceCount int64  `json:"deviceCount"`
 }
 
 // RegionCodeMapping 区划→对外国标码映射。
@@ -64,10 +64,20 @@ type MountedDevice struct {
 	GBCode       string `json:"gbCode"`
 }
 
+// ChannelMount 区划节点下挂载的通道（GB 目录预览/级联推送用）。
+type ChannelMount struct {
+	RegionID      int64  `json:"regionId"`
+	ChannelID     int64  `json:"channelId"`
+	ChannelGBCode string `json:"channelGbCode"`
+	ChannelName   string `json:"channelName"`
+	DeviceName    string `json:"deviceName"`
+}
+
 // Repository 目录与归属仓储（application 只依赖此接口）。
 type Repository interface {
 	// --- 行政区划 ---
 	ListRegionNodesByParent(parentID *int64) ([]*Node, error)
+	ListAllRegions() ([]*Region, error)
 	GetRegion(id int64) (*Region, error)
 	GetRegionByCode(code string) (*Region, error)
 	CreateRegion(r *Region) error
@@ -78,6 +88,7 @@ type Repository interface {
 
 	// --- 业务分组 ---
 	ListGroupNodesByParent(parentID *int64) ([]*Node, error)
+	ListAllGroups() ([]*Group, error)
 	GetGroup(id int64) (*Group, error)
 	GetGroupByCode(code string) (*Group, error)
 	CreateGroup(g *Group) error
@@ -92,6 +103,8 @@ type Repository interface {
 	CountDevicesByIDs(ids []int64) (int64, error)
 	// ListMountedDevices 节点下设备分页（join 设备/绑定/通道计数）。
 	ListMountedDevices(regionID, groupID *int64, page, count int, query, protocol, status string) ([]*MountedDevice, int64, error)
+	// ListRegionChannelMounts 全部区划下挂载的通道（GB 目录预览）。
+	ListRegionChannelMounts() ([]*ChannelMount, error)
 
 	// --- 区划编码映射 ---
 	ListMappings() ([]*RegionCodeMapping, error)

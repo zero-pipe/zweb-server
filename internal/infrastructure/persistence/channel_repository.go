@@ -155,16 +155,34 @@ func (r *ChannelRepository) SetChannelOnline(id int64, online bool) error {
 }
 
 // DeleteChannelsNotIn 删除某设备下 external_key 不在 keep 列表中的通道（目录同步收敛用）。
+// 事务内一并清理这些通道的 zws_catalog 挂载行（target_type=channel 多态无外键）。
 func (r *ChannelRepository) DeleteChannelsNotIn(deviceID int64, keepExternalKeys []string) error {
-	q := r.db.Where("device_id = ?", deviceID)
-	if len(keepExternalKeys) > 0 {
-		q = q.Where("external_key NOT IN ?", keepExternalKeys)
-	}
-	return q.Delete(&model.Channel{}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&model.Channel{}).Where("device_id = ?", deviceID)
+		if len(keepExternalKeys) > 0 {
+			q = q.Where("external_key NOT IN ?", keepExternalKeys)
+		}
+		var ids []int64
+		if err := q.Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Exec("DELETE FROM zws_catalog WHERE target_type = 'channel' AND target_id IN ?", ids).Error; err != nil {
+			return err
+		}
+		return tx.Where("id IN ?", ids).Delete(&model.Channel{}).Error
+	})
 }
 
 func (r *ChannelRepository) DeleteChannel(id int64) error {
-	return r.db.Delete(&model.Channel{}, id).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("DELETE FROM zws_catalog WHERE target_type = 'channel' AND target_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.Channel{}, id).Error
+	})
 }
 
 func (r *ChannelRepository) CountByDevice(deviceID int64) (int, error) {
@@ -185,13 +203,16 @@ func (r *ChannelRepository) GetExt(channelID int64) (*channel.Ext, error) {
 		return nil, err
 	}
 	ext := &channel.Ext{
-		Longitude: m.Longitude,
-		Latitude:  m.Latitude,
-		MapLevel:  m.MapLevel,
-		PTZType:   m.PTZType,
-		Direction: m.Direction,
-		HasAudio:  m.HasAudio,
-		Enabled:   m.Enabled,
+		Longitude:       m.Longitude,
+		Latitude:        m.Latitude,
+		MapLevel:        m.MapLevel,
+		PTZType:         m.PTZType,
+		Direction:       m.Direction,
+		HasAudio:        m.HasAudio,
+		Enabled:         m.Enabled,
+		CivilCode:       m.CivilCode,
+		GBParentID:      m.GBParentID,
+		GBBusinessGroup: m.GBBusinessGroup,
 	}
 	if m.Tags != nil {
 		ext.Tags = *m.Tags
@@ -204,16 +225,19 @@ func (r *ChannelRepository) GetExt(channelID int64) (*channel.Ext, error) {
 
 func (r *ChannelRepository) UpsertExt(channelID int64, ext *channel.Ext) error {
 	m := &model.ChannelExt{
-		ChannelID: channelID,
-		Longitude: ext.Longitude,
-		Latitude:  ext.Latitude,
-		MapLevel:  ext.MapLevel,
-		PTZType:   ext.PTZType,
-		Direction: ext.Direction,
-		HasAudio:  ext.HasAudio,
-		Enabled:   ext.Enabled,
-		Tags:      strPtr(ext.Tags),
-		GBJSON:    strPtr(ext.GBJSON),
+		ChannelID:       channelID,
+		Longitude:       ext.Longitude,
+		Latitude:        ext.Latitude,
+		MapLevel:        ext.MapLevel,
+		PTZType:         ext.PTZType,
+		Direction:       ext.Direction,
+		HasAudio:        ext.HasAudio,
+		Enabled:         ext.Enabled,
+		Tags:            strPtr(ext.Tags),
+		GBJSON:          strPtr(ext.GBJSON),
+		CivilCode:       ext.CivilCode,
+		GBParentID:      ext.GBParentID,
+		GBBusinessGroup: ext.GBBusinessGroup,
 	}
 	var existing model.ChannelExt
 	err := r.db.Where("channel_id = ?", channelID).First(&existing).Error
@@ -224,15 +248,18 @@ func (r *ChannelRepository) UpsertExt(channelID int64, ext *channel.Ext) error {
 		return err
 	}
 	return r.db.Model(&model.ChannelExt{}).Where("id = ?", existing.ID).Updates(map[string]any{
-		"longitude": m.Longitude,
-		"latitude":  m.Latitude,
-		"map_level": m.MapLevel,
-		"ptz_type":  m.PTZType,
-		"direction": m.Direction,
-		"has_audio": m.HasAudio,
-		"enabled":   m.Enabled,
-		"tags":      m.Tags,
-		"gb_json":   m.GBJSON,
+		"longitude":         m.Longitude,
+		"latitude":          m.Latitude,
+		"map_level":         m.MapLevel,
+		"ptz_type":          m.PTZType,
+		"direction":         m.Direction,
+		"has_audio":         m.HasAudio,
+		"enabled":           m.Enabled,
+		"tags":              m.Tags,
+		"gb_json":           m.GBJSON,
+		"civil_code":        m.CivilCode,
+		"gb_parent_id":      m.GBParentID,
+		"gb_business_group": m.GBBusinessGroup,
 	}).Error
 }
 

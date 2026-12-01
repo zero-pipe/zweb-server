@@ -31,19 +31,20 @@ type Config struct {
 
 // CatalogItem 目录条目（设备/通道）。
 type CatalogItem struct {
-	GBCode       string
-	Name         string
-	Manufacturer string
-	Model        string
-	Owner        string
-	CivilCode    string
-	Parental     int
-	ParentID     string
-	Status       string
-	Longitude    float64
-	Latitude     float64
-	PTZType      int
-	Event        string // ON/OFF/ADD/DEL/UPDATE/VLOST/DEFECT
+	GBCode          string
+	Name            string
+	Manufacturer    string
+	Model           string
+	Owner           string
+	CivilCode       string
+	BusinessGroupID string
+	Parental        int
+	ParentID        string
+	Status          string
+	Longitude       float64
+	Latitude        float64
+	PTZType         int
+	Event           string // ON/OFF/ADD/DEL/UPDATE/VLOST/DEFECT
 }
 
 // DeviceInfo 设备信息。
@@ -215,19 +216,20 @@ func (a messageAdapter) OnCatalog(ctx context.Context, deviceID string, items []
 	out := make([]CatalogItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, CatalogItem{
-			GBCode:       it.DeviceID,
-			Name:         it.Name,
-			Manufacturer: it.Manufacturer,
-			Model:        it.Model,
-			Owner:        it.Owner,
-			CivilCode:    it.CivilCode,
-			Parental:     it.Parental,
-			ParentID:     it.ParentID,
-			Status:       it.Status,
-			Longitude:    it.Longitude,
-			Latitude:     it.Latitude,
-			PTZType:      it.PTZType,
-			Event:        firstNonEmpty(it.Event, it.OperateType),
+			GBCode:          it.DeviceID,
+			Name:            it.Name,
+			Manufacturer:    it.Manufacturer,
+			Model:           it.Model,
+			Owner:           it.Owner,
+			CivilCode:       it.CivilCode,
+			BusinessGroupID: it.BusinessGroupID,
+			Parental:        it.Parental,
+			ParentID:        it.ParentID,
+			Status:          it.Status,
+			Longitude:       it.Longitude,
+			Latitude:        it.Latitude,
+			PTZType:         it.PTZType,
+			Event:           firstNonEmpty(it.Event, it.OperateType),
 		})
 	}
 	return a.m.hooks.OnCatalog(deviceID, out, incremental)

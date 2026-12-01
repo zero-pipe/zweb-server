@@ -175,6 +175,9 @@ CREATE TABLE `zws_channel_ext`
     `enabled`         TINYINT(1)     NOT NULL DEFAULT 1 COMMENT '是否启用',
     `tags`            VARCHAR(255)   DEFAULT NULL COMMENT '标签',
     `gb_json`         LONGTEXT COMMENT '国标原始属性存档（禁止用于归属/查询，归属走 zws_catalog）',
+    `civil_code`      VARCHAR(16)    NOT NULL DEFAULT '' COMMENT '设备上报国标区划码（目录 CivilCode，仅自动挂载/级联推导）',
+    `gb_parent_id`    VARCHAR(160)   NOT NULL DEFAULT '' COMMENT '设备上报父节点编码（目录 ParentID，可 / 分隔多值）',
+    `gb_business_group` VARCHAR(20)  NOT NULL DEFAULT '' COMMENT '设备上报业务分组码（目录 BusinessGroupID）',
     `extra_json`      LONGTEXT COMMENT '协议长尾（profileToken/resolution/codec…）',
     `create_time`     VARCHAR(50)    NOT NULL DEFAULT '' COMMENT '创建时间',
     `update_time`     VARCHAR(50)    NOT NULL DEFAULT '' COMMENT '更新时间',
@@ -277,7 +280,7 @@ CREATE TABLE `zws_group`
 (
     `id`          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     `parent_id`   BIGINT       DEFAULT NULL COMMENT '上级分组（自关联）',
-    `code`        VARCHAR(20)  NOT NULL COMMENT '业务分组码',
+    `code`        VARCHAR(20)  NOT NULL COMMENT '业务分组码（20 位国标节点码：根 215 / 子 216）',
     `name`        VARCHAR(128) NOT NULL DEFAULT '' COMMENT '分组名称',
     `sort`        INT          NOT NULL DEFAULT 0 COMMENT '排序',
     `create_time` VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '创建时间',
@@ -467,10 +470,21 @@ CREATE TABLE `zws_gb_sip_config`
     `require_pre_register` TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '是否要求预注册',
     `transport`            VARCHAR(16) NOT NULL DEFAULT 'UDP' COMMENT 'SIP 传输 UDP|TCP',
     `stream_mode`          VARCHAR(16) NOT NULL DEFAULT 'UDP' COMMENT 'RTP 传输 UDP|TCP',
+    `auto_mount_catalog`   TINYINT(1)  NOT NULL DEFAULT 0 COMMENT '设备上报目录时按区划自动建树并挂载',
     `create_time`          VARCHAR(50) NOT NULL DEFAULT '' COMMENT '创建时间',
     `update_time`          VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间'
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='国标SIP配置';
+
+DROP TABLE IF EXISTS `zws_gb_code_seq`;
+CREATE TABLE `zws_gb_code_seq`
+(
+    `prefix`      VARCHAR(14) NOT NULL COMMENT '编码前缀（中心8+行业2+类型3+网络1）',
+    `next_seq`    BIGINT      NOT NULL DEFAULT 0 COMMENT '下一个可用序号',
+    `update_time` VARCHAR(50) NOT NULL DEFAULT '' COMMENT '更新时间',
+    PRIMARY KEY (`prefix`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='国标编码序号分配（本地设备/通道编码生成）';
 
 -- ===========================================================================
 -- G. 基础设施配置 —— 对象存储 / MQTT（单行，id 固定 1）

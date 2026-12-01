@@ -12,6 +12,8 @@ type Config struct {
 	RequirePreRegister bool   `json:"requirePreRegister"`
 	Transport          string `json:"transport"`
 	StreamMode         string `json:"streamMode"`
+	// AutoMountCatalog 设备上报目录时按区划自动建树并挂载（默认关）。
+	AutoMountCatalog bool `json:"autoMountCatalog"`
 }
 
 // Repository 配置仓储。

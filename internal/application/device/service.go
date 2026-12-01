@@ -25,14 +25,24 @@ var (
 const timeLayout = "2006-01-02 15:04:05"
 
 // Service 设备应用服务。
+// GBAllocator 本地国标码分配（平台前缀 + 序号原子取号）。未配置平台编码时返回错误。
+type GBAllocator interface {
+	NextDeviceGBCode() (string, error)
+}
+
+// Service 设备应用服务。
 type Service struct {
-	repo device.Repository
-	now  func() time.Time
+	repo      device.Repository
+	allocator GBAllocator
+	now       func() time.Time
 }
 
 func NewService(repo device.Repository) *Service {
 	return &Service{repo: repo, now: time.Now}
 }
+
+// SetGBAllocator 注入国标码分配能力（可空：未注入则不给无码设备自动编码）。
+func (s *Service) SetGBAllocator(a GBAllocator) { s.allocator = a }
 
 // Locations 电子地图打点：有经纬度的设备列表。
 func (s *Service) Locations(ctx context.Context) ([]*device.Location, error) {
@@ -171,6 +181,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*device.Detail, e
 		return nil, err
 	}
 	d.InternalCode = code
+	// ONVIF/自建设备无国标码：平台编码已配置时自动分配（已有码或 SIP 未配置则跳过）。
+	if d.GBCode == "" && s.allocator != nil {
+		if gb, err := s.allocator.NextDeviceGBCode(); err == nil && gb != "" {
+			d.GBCode = gb
+		}
+	}
 	if err := s.repo.CreateDevice(d); err != nil {
 		return nil, err
 	}

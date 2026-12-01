@@ -50,6 +50,10 @@ type Ext struct {
 	Tags      string   `json:"tags"`
 	// GBJSON 国标原始属性存档（禁止用于归属/查询）。
 	GBJSON string `json:"-"`
+	// GB 目录上报的归一化字段：仅用于自动挂载/级联推导，不参与归属查询。
+	CivilCode       string `json:"civilCode"`
+	GBParentID      string `json:"gbParentId"`
+	GBBusinessGroup string `json:"gbBusinessGroup"`
 }
 
 // Profile 码流。

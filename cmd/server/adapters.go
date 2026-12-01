@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 
+	catalogapp "zweb-server/internal/application/catalog"
+	gbconfigapp "zweb-server/internal/application/gbconfig"
 	onvifapp "zweb-server/internal/application/onvif"
 	previewapp "zweb-server/internal/application/preview"
 	recordapp "zweb-server/internal/application/record"
 	"zweb-server/internal/domain/event"
+	"zweb-server/internal/domain/gbcode"
 	"zweb-server/internal/infrastructure/storageclient"
 )
 
@@ -52,6 +56,41 @@ func (a previewLiveAdapter) AliveStreams(ctx context.Context) (map[string]bool, 
 
 func (a previewLiveAdapter) HasSession(channelID int64) bool {
 	return a.svc.HasSession(channelID)
+}
+
+// catalogAutomountAdapter 把目录服务 + 国标配置服务适配为 access 所需的自动挂载能力。
+type catalogAutomountAdapter struct {
+	catalog *catalogapp.Service
+}
+
+func (a catalogAutomountAdapter) AutoMountEnabled() (bool, error) {
+	return a.catalog.AutoMountEnabled()
+}
+
+func (a catalogAutomountAdapter) EnsureMountChannel(civilCode string, channelID int64) error {
+	return a.catalog.EnsureMountChannel(civilCode, channelID)
+}
+
+// gbCodeAllocatorAdapter 用平台国标编号前缀 + 序号表为无码设备分配国标码。
+type gbCodeAllocatorAdapter struct {
+	cfg *gbconfigapp.Service
+	seq gbcode.SeqRepository
+}
+
+func (a gbCodeAllocatorAdapter) NextDeviceGBCode() (string, error) {
+	c, err := a.cfg.Get()
+	if err != nil {
+		return "", err
+	}
+	if c == nil || len(c.DeviceID) < 10 || !gbcode.IsDigits(c.DeviceID[:10]) {
+		return "", errors.New("国标 SIP 平台编码未配置")
+	}
+	prefix := c.DeviceID[:10]
+	seq, err := a.seq.NextSeq(prefix + gbcode.TypeCamera + "0")
+	if err != nil {
+		return "", err
+	}
+	return gbcode.New(prefix, gbcode.TypeCamera, "0", seq), nil
 }
 
 // storageAdapter 把 ZCS 客户端适配为 record.StorageClient（转换任务列表类型）。

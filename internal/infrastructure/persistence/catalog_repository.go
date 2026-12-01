@@ -30,6 +30,18 @@ func (r *CatalogRepository) ListRegionNodesByParent(parentID *int64) ([]*catalog
 	return r.listNodesByParent("zws_region", "region_id", parentID)
 }
 
+func (r *CatalogRepository) ListAllRegions() ([]*catalog.Region, error) {
+	var ms []model.Region
+	if err := r.db.Order("sort, id").Find(&ms).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*catalog.Region, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, &catalog.Region{ID: m.ID, ParentID: m.ParentID, Code: m.Code, Name: m.Name, Sort: m.Sort, CreateTime: m.CreateTime, UpdateTime: m.UpdateTime})
+	}
+	return out, nil
+}
+
 func (r *CatalogRepository) GetRegion(id int64) (*catalog.Region, error) {
 	var m model.Region
 	err := r.db.First(&m, id).Error
@@ -99,6 +111,18 @@ func (r *CatalogRepository) CollectRegionDescendantIDs(id int64) ([]int64, error
 
 func (r *CatalogRepository) ListGroupNodesByParent(parentID *int64) ([]*catalog.Node, error) {
 	return r.listNodesByParent("zws_group", "group_id", parentID)
+}
+
+func (r *CatalogRepository) ListAllGroups() ([]*catalog.Group, error) {
+	var ms []model.Group
+	if err := r.db.Order("sort, id").Find(&ms).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*catalog.Group, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, &catalog.Group{ID: m.ID, ParentID: m.ParentID, Code: m.Code, Name: m.Name, Sort: m.Sort, CreateTime: m.CreateTime, UpdateTime: m.UpdateTime})
+	}
+	return out, nil
 }
 
 func (r *CatalogRepository) GetGroup(id int64) (*catalog.Group, error) {
@@ -339,8 +363,37 @@ func (r *CatalogRepository) ListMountedDevices(regionID, groupID *int64, page, c
 	return out, total, nil
 }
 
-// ---------------- 区划编码映射 ----------------
+// ListRegionChannelMounts 全部区划下挂载的通道（GB 目录预览）。
+func (r *CatalogRepository) ListRegionChannelMounts() ([]*catalog.ChannelMount, error) {
+	type row struct {
+		RegionID      int64  `gorm:"column:region_id"`
+		ChannelID     int64  `gorm:"column:channel_id"`
+		ChannelGBCode string `gorm:"column:channel_gb_code"`
+		ChannelName   string `gorm:"column:channel_name"`
+		DeviceName    string `gorm:"column:device_name"`
+	}
+	var rows []row
+	err := r.db.Table("zws_catalog AS k").
+		Select("k.region_id, c.id AS channel_id, COALESCE(c.gb_code, '') AS channel_gb_code, c.name AS channel_name, d.name AS device_name").
+		Joins("JOIN zws_channel AS c ON c.id = k.target_id").
+		Joins("JOIN zws_device AS d ON d.id = c.device_id").
+		Where("k.target_type = ? AND k.region_id IS NOT NULL", catalog.TargetChannel).
+		Order("k.region_id, k.sort, k.id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*catalog.ChannelMount, 0, len(rows))
+	for _, x := range rows {
+		out = append(out, &catalog.ChannelMount{
+			RegionID: x.RegionID, ChannelID: x.ChannelID, ChannelGBCode: x.ChannelGBCode,
+			ChannelName: x.ChannelName, DeviceName: x.DeviceName,
+		})
+	}
+	return out, nil
+}
 
+// ---------------- 区划编码映射 ----------------
 func (r *CatalogRepository) ListMappings() ([]*catalog.RegionCodeMapping, error) {
 	type row struct {
 		RegionID int64  `gorm:"column:region_id"`

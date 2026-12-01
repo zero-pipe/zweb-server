@@ -23,6 +23,16 @@ export function deleteNode(kind, id) {
   return request.delete(`${base(kind)}/${id}`)
 }
 
+// 移动节点到新的上级（parentId 为空表示移到根）
+export function moveNode(kind, id, parentId) {
+  return request.put(`${base(kind)}/${id}/parent`, { parentId })
+}
+
+// 国标目录预览（区划/业务分组/区划下挂载通道）
+export function previewCatalog() {
+  return request.get('/catalog/preview')
+}
+
 // 节点下设备分页
 export function listNodeDevices(kind, id, params) {
   return request.get(`${base(kind)}/${id}/devices`, { params })

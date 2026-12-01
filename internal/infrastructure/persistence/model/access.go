@@ -79,20 +79,24 @@ func (DeviceExt) TableName() string { return "zws_device_ext" }
 
 // ChannelExt 通道扩展（zws_channel_ext）。
 type ChannelExt struct {
-	ID         int64    `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
-	ChannelID  int64    `gorm:"column:channel_id;uniqueIndex:uk_channel_ext_channel" json:"channelId"`
-	Longitude  *float64 `gorm:"column:longitude;index:idx_channel_ext_geo" json:"longitude"`
-	Latitude   *float64 `gorm:"column:latitude;index:idx_channel_ext_geo" json:"latitude"`
-	MapLevel   int      `gorm:"column:map_level" json:"mapLevel"`
-	PTZType    int      `gorm:"column:ptz_type" json:"ptzType"`
-	Direction  int      `gorm:"column:direction" json:"direction"`
-	HasAudio   bool     `gorm:"column:has_audio" json:"hasAudio"`
-	Enabled    bool     `gorm:"column:enabled" json:"enabled"`
-	Tags       *string  `gorm:"column:tags;size:255" json:"tags"`
-	GBJSON     *string  `gorm:"column:gb_json" json:"-"`
-	ExtraJSON  *string  `gorm:"column:extra_json" json:"-"`
-	CreateTime string   `gorm:"column:create_time;size:50" json:"createTime"`
-	UpdateTime string   `gorm:"column:update_time;size:50" json:"updateTime"`
+	ID        int64    `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	ChannelID int64    `gorm:"column:channel_id;uniqueIndex:uk_channel_ext_channel" json:"channelId"`
+	Longitude *float64 `gorm:"column:longitude;index:idx_channel_ext_geo" json:"longitude"`
+	Latitude  *float64 `gorm:"column:latitude;index:idx_channel_ext_geo" json:"latitude"`
+	MapLevel  int      `gorm:"column:map_level" json:"mapLevel"`
+	PTZType   int      `gorm:"column:ptz_type" json:"ptzType"`
+	Direction int      `gorm:"column:direction" json:"direction"`
+	HasAudio  bool     `gorm:"column:has_audio" json:"hasAudio"`
+	Enabled   bool     `gorm:"column:enabled" json:"enabled"`
+	Tags      *string  `gorm:"column:tags;size:255" json:"tags"`
+	GBJSON    *string  `gorm:"column:gb_json" json:"-"`
+	// GB 目录上报的归一化字段：仅用于自动挂载/级联推导，不参与归属查询。
+	CivilCode       string  `gorm:"column:civil_code;size:16" json:"civilCode"`
+	GBParentID      string  `gorm:"column:gb_parent_id;size:160" json:"gbParentId"`
+	GBBusinessGroup string  `gorm:"column:gb_business_group;size:20" json:"gbBusinessGroup"`
+	ExtraJSON       *string `gorm:"column:extra_json" json:"-"`
+	CreateTime      string  `gorm:"column:create_time;size:50" json:"createTime"`
+	UpdateTime      string  `gorm:"column:update_time;size:50" json:"updateTime"`
 }
 
 func (ChannelExt) TableName() string { return "zws_channel_ext" }
@@ -151,8 +155,18 @@ type GBSIPConfig struct {
 	RequirePreRegister bool   `gorm:"column:require_pre_register" json:"requirePreRegister"`
 	Transport          string `gorm:"column:transport;size:16" json:"transport"`
 	StreamMode         string `gorm:"column:stream_mode;size:16" json:"streamMode"`
+	AutoMountCatalog   bool   `gorm:"column:auto_mount_catalog" json:"autoMountCatalog"`
 	CreateTime         string `gorm:"column:create_time;size:50" json:"createTime"`
 	UpdateTime         string `gorm:"column:update_time;size:50" json:"updateTime"`
 }
 
 func (GBSIPConfig) TableName() string { return "zws_gb_sip_config" }
+
+// GBCodeSeq 国标编码序号分配（zws_gb_code_seq，按 prefix 原子取号）。
+type GBCodeSeq struct {
+	Prefix     string `gorm:"column:prefix;size:14;primaryKey" json:"prefix"`
+	NextSeq    int64  `gorm:"column:next_seq" json:"nextSeq"`
+	UpdateTime string `gorm:"column:update_time;size:50" json:"updateTime"`
+}
+
+func (GBCodeSeq) TableName() string { return "zws_gb_code_seq" }

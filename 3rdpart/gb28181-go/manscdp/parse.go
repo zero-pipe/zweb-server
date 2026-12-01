@@ -246,6 +246,7 @@ func parseCatalogItemsFallback(body []byte) []CatalogItem {
 			Model:        extractTagFold(chunk, "Model"),
 			Owner:        extractTagFold(chunk, "Owner"),
 			CivilCode:    extractTagFold(chunk, "CivilCode"),
+			BusinessGroupID: extractTagFold(chunk, "BusinessGroupID"),
 			Block:        extractTagFold(chunk, "Block"),
 			Address:      extractTagFold(chunk, "Address"),
 			ParentID:     extractTagFold(chunk, "ParentID"),

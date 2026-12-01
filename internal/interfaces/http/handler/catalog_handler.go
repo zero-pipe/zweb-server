@@ -31,6 +31,11 @@ type mappingInput struct {
 	GBCode     string `json:"gbCode"`
 }
 
+// moveInput 移动节点：parentId 为空表示移到根。
+type moveInput struct {
+	ParentID *int64 `json:"parentId"`
+}
+
 func parseID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -91,6 +96,25 @@ func (h *CatalogHandler) RegionUpdate(c *gin.Context) {
 		return
 	}
 	reg, err := h.svc.UpdateRegion(id, in)
+	if err != nil {
+		response.Fail(c, catalogErrCode(err), err.Error())
+		return
+	}
+	response.OK(c, reg)
+}
+
+// RegionMove PUT /api/v1/regions/:id/parent（body: parentId，空表示根）
+func (h *CatalogHandler) RegionMove(c *gin.Context) {
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	var in moveInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, http.StatusBadRequest, "参数格式错误")
+		return
+	}
+	reg, err := h.svc.MoveRegion(id, in.ParentID)
 	if err != nil {
 		response.Fail(c, catalogErrCode(err), err.Error())
 		return
@@ -229,6 +253,25 @@ func (h *CatalogHandler) GroupUpdate(c *gin.Context) {
 	response.OK(c, g)
 }
 
+// GroupMove PUT /api/v1/groups/:id/parent（body: parentId，空表示根）
+func (h *CatalogHandler) GroupMove(c *gin.Context) {
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	var in moveInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, http.StatusBadRequest, "参数格式错误")
+		return
+	}
+	g, err := h.svc.MoveGroup(id, in.ParentID)
+	if err != nil {
+		response.Fail(c, catalogErrCode(err), err.Error())
+		return
+	}
+	response.OK(c, g)
+}
+
 // GroupDelete DELETE /api/v1/groups/:id
 func (h *CatalogHandler) GroupDelete(c *gin.Context) {
 	id, ok := parseID(c)
@@ -333,6 +376,16 @@ func (h *CatalogHandler) DeleteMapping(c *gin.Context) {
 	response.OK(c, gin.H{"id": id})
 }
 
+// CatalogPreview GET /api/v1/catalog/preview（当前目录的国标视图，供级联/预览）
+func (h *CatalogHandler) CatalogPreview(c *gin.Context) {
+	list, err := h.svc.BuildCatalog()
+	if err != nil {
+		response.Fail(c, 3000, "生成国标目录失败")
+		return
+	}
+	response.OK(c, gin.H{"list": list})
+}
+
 func catalogErrCode(err error) int {
 	switch {
 	case errors.Is(err, catalogapp.ErrRegionNotFound), errors.Is(err, catalogapp.ErrGroupNotFound):
@@ -341,7 +394,8 @@ func catalogErrCode(err error) int {
 		errors.Is(err, catalogapp.ErrNameRequired),
 		errors.Is(err, catalogapp.ErrCodeExists),
 		errors.Is(err, catalogapp.ErrNoDevices),
-		errors.Is(err, catalogapp.ErrDeviceNotFound):
+		errors.Is(err, catalogapp.ErrDeviceNotFound),
+		errors.Is(err, catalogapp.ErrMoveCycle):
 		return http.StatusBadRequest
 	default:
 		return 3000

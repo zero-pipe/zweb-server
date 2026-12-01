@@ -111,6 +111,7 @@ type CatalogItem struct {
 	Model        string
 	Owner        string
 	CivilCode    string
+	BusinessGroupID string // 2022 目录扩展：所属业务分组（215 根）编码
 	Block        string
 	Address      string
 	Parental     int

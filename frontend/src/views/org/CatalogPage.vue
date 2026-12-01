@@ -10,11 +10,13 @@
         <div class="tree-actions">
           <el-button size="mini" icon="el-icon-plus" :disabled="!current" @click="openCreate(current)">子节点</el-button>
           <el-button size="mini" icon="el-icon-edit" :disabled="!current" @click="openEdit(current)">编辑</el-button>
+          <el-button size="mini" icon="el-icon-rank" :disabled="!current" @click="openMove">移动</el-button>
           <el-button size="mini" icon="el-icon-delete" type="danger" plain :disabled="!current" @click="removeCurrent">删除</el-button>
         </div>
         <div v-if="isRegion" class="tree-actions">
           <el-button size="mini" plain icon="el-icon-magic-stick" @click="openBuild">一键建树</el-button>
           <el-button size="mini" plain icon="el-icon-s-operation" @click="openMapping">编码映射</el-button>
+          <el-button size="mini" plain icon="el-icon-view" @click="openPreview">国标目录预览</el-button>
         </div>
         <div class="tree-body">
           <el-tree
@@ -31,7 +33,7 @@
           >
             <span slot-scope="{ data }" class="tree-node">
               <span class="node-name">{{ data.name }}</span>
-              <span v-if="isRegion" class="node-code">{{ data.code }}</span>
+              <span class="node-code" :title="data.code">{{ data.code }}</span>
               <span v-if="data.deviceCount" class="node-count">{{ data.deviceCount }}</span>
             </span>
           </el-tree>
@@ -146,7 +148,7 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="isRegion ? '区划编码' : '国标节点编码'" :required="isRegion">
-          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '由上方选择自动填入，或手动输入' : '20 位数字，留空自动生成'" />
+          <el-input v-model="nodeDialog.form.code" maxlength="20" :placeholder="isRegion ? '由上方选择自动填入，或手动输入（2/4/6/8 位）' : '20 位国标节点码，留空自动生成（根 215 / 子 216）'" />
         </el-form-item>
         <el-form-item label="名称" required>
           <el-input v-model="nodeDialog.form.name" maxlength="64" />
@@ -215,15 +217,66 @@
       </el-table>
     </el-dialog>
 
+    <!-- 移动节点（选新上级；编码不随移动改变） -->
+    <el-dialog title="移动节点" :visible.sync="move.visible" width="440px" append-to-body>
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px"
+        title="选择新的上级节点。编码即身份，移动后不会自动改变；不能移到自身或下级。" />
+      <div class="move-root">
+        <el-button size="mini" :type="move.picked && move.parentId === null ? 'primary' : ''" @click="pickRoot">
+          移到根级
+        </el-button>
+      </div>
+      <div class="move-tree">
+        <el-tree
+          :key="move.treeKey"
+          lazy
+          node-key="id"
+          highlight-current
+          :load="loadMoveNode"
+          :props="moveProps"
+          :expand-on-click-node="false"
+          @node-click="onMovePick"
+        >
+          <span slot-scope="{ data }" class="tree-node">
+            <span class="node-name">{{ data.name }}</span>
+            <span class="node-code">{{ data.code }}</span>
+          </span>
+        </el-tree>
+      </div>
+      <div slot="footer">
+        <el-button size="small" @click="move.visible = false">取消</el-button>
+        <el-button size="small" type="primary" :disabled="!move.picked" :loading="move.saving" @click="submitMove">确定移动</el-button>
+      </div>
+    </el-dialog>
+
+    <!-- 国标目录预览（仅区划） -->
+    <el-dialog v-if="isRegion" title="国标目录预览" :visible.sync="preview.visible" width="820px" append-to-body @open="loadPreview">
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px"
+        title="按国标目录结构展示：区划节点用原始区划码，业务分组用 20 位 215/216 节点码，区划下挂载的通道挂在区划节点下。" />
+      <el-table v-loading="preview.loading" :data="preview.list" size="small" border height="420" empty-text="暂无目录数据">
+        <el-table-column label="类型" width="90" align="center">
+          <template v-slot:default="{ row }">
+            <el-tag size="mini" effect="plain" :type="previewTypeTag(row.itemType)">{{ previewTypeLabel(row.itemType) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="deviceId" label="国标编号" min-width="190" show-overflow-tooltip />
+        <el-table-column prop="parentId" label="上级编号" min-width="190" show-overflow-tooltip />
+        <el-table-column prop="civilCode" label="区划码" width="110" />
+        <el-table-column prop="businessGroup" label="业务分组根" width="190" show-overflow-tooltip />
+      </el-table>
+    </el-dialog>
+
     <device-select-dialog :visible.sync="picker.visible" :exclude-ids="mountedIds" @confirm="onPicked" />
   </div>
 </template>
 
 <script>
 import {
-  listChildren, createNode, updateNode, deleteNode,
+  listChildren, createNode, updateNode, deleteNode, moveNode,
   listNodeDevices, mountDevices, unmountDevices,
-  buildFromCivilCode, civilChildren, listMappings, upsertMapping, deleteMapping
+  buildFromCivilCode, civilChildren, listMappings, upsertMapping, deleteMapping,
+  previewCatalog
 } from '@/api/catalog'
 import { getDictMap } from '@/utils/dict'
 import DeviceSelectDialog from '@/components/DeviceSelectDialog.vue'
@@ -258,6 +311,8 @@ export default {
       unitCodes: Array.from({ length: 99 }, (_, i) => String(i + 1).padStart(2, '0')),
       build: { visible: false, loading: false, prov: '', city: '', dist: '', provs: [], cities: [], dists: [] },
       mapping: { visible: false, loading: false, saving: false, list: [], form: { regionCode: '', gbCode: '' } },
+      move: { visible: false, saving: false, treeKey: 0, picked: false, parentId: null },
+      preview: { visible: false, loading: false, list: [] },
       picker: { visible: false }
     }
   },
@@ -266,6 +321,11 @@ export default {
     title() { return this.isRegion ? '行政区划' : '业务分组' },
     composeLabel() {
       return { province: '省级区划', city: '市级区划', district: '区/县', unit: '基层单位' }[this.regionCompose.mode] || ''
+    },
+    // 移动树：当前节点不可选（后端另防环）。
+    moveProps() {
+      const curID = this.current ? this.current.id : null
+      return { label: 'name', isLeaf: (data) => !data.hasChildren, disabled: (data) => data.id === curID }
     }
   },
   mounted() {
@@ -424,6 +484,58 @@ export default {
       ).then(() => deleteNode(this.kind, this.current.id))
         .then(() => { this.$message.success('已删除'); this.reloadTree() })
         .catch(() => {})
+    },
+    // ---- 移动节点 ----
+    openMove() {
+      if (!this.current) return
+      this.move = { visible: true, saving: false, treeKey: Date.now(), picked: false, parentId: null }
+    },
+    loadMoveNode(node, resolve) {
+      const parentId = node.level === 0 ? undefined : node.data.id
+      listChildren(this.kind, { parentId })
+        .then((data) => {
+          const curID = this.current ? this.current.id : null
+          const list = ((data && data.list) || []).filter((n) => n.id !== curID)
+          resolve(list)
+        })
+        .catch(() => resolve([]))
+    },
+    onMovePick(data) {
+      if (this.current && data.id === this.current.id) return
+      this.move.parentId = data.id
+      this.move.picked = true
+    },
+    pickRoot() {
+      this.move.parentId = null
+      this.move.picked = true
+    },
+    submitMove() {
+      if (!this.current || !this.move.picked) return
+      this.move.saving = true
+      moveNode(this.kind, this.current.id, this.move.parentId)
+        .then(() => {
+          this.$message.success('已移动')
+          this.move.visible = false
+          this.reloadTree()
+        })
+        .catch(() => {}).finally(() => { this.move.saving = false })
+    },
+    // ---- 国标目录预览 ----
+    openPreview() {
+      this.preview.visible = true
+    },
+    loadPreview() {
+      this.preview.loading = true
+      previewCatalog()
+        .then((data) => { this.preview.list = (data && data.list) || [] })
+        .catch(() => {})
+        .finally(() => { this.preview.loading = false })
+    },
+    previewTypeLabel(t) {
+      return { region: '区划', group: '分组', channel: '通道' }[t] || t
+    },
+    previewTypeTag(t) {
+      return { region: '', group: 'success', channel: 'warning' }[t] || ''
     },
     // ---- 设备挂载 ----
     reloadDevices() {
@@ -590,7 +702,14 @@ export default {
   gap: 6px;
   width: 100%;
   .node-name { flex: 1; color: $textMain; }
-  .node-code { color: $textHint; font-size: $fontSizeXs; }
+  .node-code {
+    color: $textHint;
+    font-size: $fontSizeXs;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .node-count {
     min-width: 20px;
     padding: 0 6px;
@@ -620,5 +739,15 @@ export default {
   flex-wrap: wrap;
   align-items: center;
   gap: $space2;
+}
+.move-root {
+  margin-bottom: $space2;
+}
+.move-tree {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid $borderColor;
+  border-radius: 6px;
+  padding: $space1;
 }
 </style>

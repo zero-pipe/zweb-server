@@ -42,6 +42,10 @@
         <el-form-item label="预注册">
           <el-switch v-model="form.requirePreRegister" />
         </el-form-item>
+        <el-form-item label="自动按区划挂载">
+          <el-switch v-model="form.autoMountCatalog" />
+          <span class="field-hint">设备上报目录时，按通道上报的区划码自动补齐区划树并挂载（即时生效，保存后无需重启）</span>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="save">保存</el-button>
           <el-button @click="load">重置</el-button>
@@ -62,7 +66,7 @@ export default {
       saving: false,
       form: {
         ip: '', port: 5060, domain: '', deviceId: '', password: '',
-        transport: 'UDP', streamMode: 'UDP', alarm: false, requirePreRegister: true
+        transport: 'UDP', streamMode: 'UDP', alarm: false, requirePreRegister: true, autoMountCatalog: false
       }
     }
   },
@@ -84,7 +88,8 @@ export default {
             transport: c.transport || 'UDP',
             streamMode: c.streamMode || 'UDP',
             alarm: !!c.alarm,
-            requirePreRegister: c.requirePreRegister !== false
+            requirePreRegister: c.requirePreRegister !== false,
+            autoMountCatalog: !!c.autoMountCatalog
           }
         })
         .finally(() => { this.loading = false })
@@ -110,4 +115,5 @@ export default {
 <style lang="scss" scoped>
 @import '@/styles/variables.scss';
 .tip { margin-bottom: $space4; }
+.field-hint { margin-left: $space2; color: $textHint; font-size: $fontSizeXs; }
 </style>

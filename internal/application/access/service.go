@@ -47,19 +47,31 @@ type ONVIF interface {
 	SetEventSubscription(ctx context.Context, deviceID int64, kind string, enabled bool) (*event.Subscription, error)
 }
 
+// CatalogAutomount 目录上报自动挂载（catalog.Service 经 main 适配注入）。
+type CatalogAutomount interface {
+	// AutoMountEnabled 自动挂载开关（读国标 SIP 配置）。
+	AutoMountEnabled() (bool, error)
+	// EnsureMountChannel 按上报区划码补齐区划树并把通道挂到该节点（幂等）。
+	EnsureMountChannel(civilCode string, channelID int64) error
+}
+
 // Service 接入服务。
 type Service struct {
-	devices  device.Repository
-	channels channel.Repository
-	events   event.Repository
-	sip      Sender
-	onvif    ONVIF
-	now      func() time.Time
+	devices   device.Repository
+	channels  channel.Repository
+	events    event.Repository
+	sip       Sender
+	onvif     ONVIF
+	automount CatalogAutomount
+	now       func() time.Time
 }
 
 func NewService(devices device.Repository, channels channel.Repository, events event.Repository, sip Sender, onvifConn ONVIF) *Service {
 	return &Service{devices: devices, channels: channels, events: events, sip: sip, onvif: onvifConn, now: time.Now}
 }
+
+// SetCatalogAutomount 注入目录自动挂载能力（可空）。
+func (s *Service) SetCatalogAutomount(m CatalogAutomount) { s.automount = m }
 
 // ===== gbsip.Hooks 实现 =====
 
@@ -127,6 +139,12 @@ func (s *Service) OnCatalog(deviceID string, items []gbsip.CatalogItem, incremen
 		return err
 	}
 	now := s.now()
+	autoMount := false
+	if s.automount != nil {
+		if on, err := s.automount.AutoMountEnabled(); err == nil {
+			autoMount = on
+		}
+	}
 	keep := make([]string, 0, len(items))
 	for i, it := range items {
 		if it.GBCode == "" {
@@ -169,7 +187,13 @@ func (s *Service) OnCatalog(deviceID string, items []gbsip.CatalogItem, incremen
 		if err != nil {
 			continue
 		}
-		ext := &channel.Ext{Enabled: true, PTZType: it.PTZType}
+		ext := &channel.Ext{
+			Enabled:         true,
+			PTZType:         it.PTZType,
+			CivilCode:       strings.TrimSpace(it.CivilCode),
+			GBParentID:      strings.TrimSpace(it.ParentID),
+			GBBusinessGroup: strings.TrimSpace(it.BusinessGroupID),
+		}
 		if it.Longitude != 0 {
 			lon := it.Longitude
 			ext.Longitude = &lon
@@ -179,6 +203,9 @@ func (s *Service) OnCatalog(deviceID string, items []gbsip.CatalogItem, incremen
 			ext.Latitude = &lat
 		}
 		_ = s.channels.UpsertExt(saved.ID, ext)
+		if autoMount && ext.CivilCode != "" && s.automount != nil {
+			_ = s.automount.EnsureMountChannel(ext.CivilCode, saved.ID)
+		}
 	}
 	if !incremental {
 		_ = s.channels.DeleteChannelsNotIn(d.ID, keep)
