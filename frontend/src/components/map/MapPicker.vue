@@ -153,9 +153,16 @@ export default {
   width: 100%;
   height: 100%;
 }
+/* 与电子地图页一致：缩放控件放右下，避免与左上/右上提示条重叠 */
+.map-wrap ::v-deep .ol-zoom {
+  top: auto;
+  left: auto;
+  right: 12px;
+  bottom: 40px;
+}
 .map-tip {
   position: absolute;
-  left: 12px;
+  right: 12px;
   top: 12px;
   z-index: 10;
   background: rgba(0, 0, 0, 0.6);
