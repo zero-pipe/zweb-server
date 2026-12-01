@@ -518,13 +518,13 @@ func (s *Service) applyInfo(d *device.Device, info *Info) {
 // buildCapabilities 协议层能力自报（三态均真才可用；云台/预置位仅客户端播放器用）。
 func buildCapabilities(hasPTZ bool) []*channel.Capability {
 	caps := []*channel.Capability{
-		{Operation: capability.OpPlay, Supported: true, Configured: true, Available: true, Source: "onvif"},
-		{Operation: capability.OpEvent, Supported: true, Configured: true, Available: true, Source: "onvif"},
+		{Operation: capability.OpPlay, Supported: true, Configured: true, Available: true, Source: device.ProtocolONVIF},
+		{Operation: capability.OpEvent, Supported: true, Configured: true, Available: true, Source: device.ProtocolONVIF},
 	}
 	if hasPTZ {
 		caps = append(caps,
-			&channel.Capability{Operation: capability.OpPTZ, Supported: true, Configured: true, Available: true, Source: "onvif"},
-			&channel.Capability{Operation: capability.OpPreset, Supported: true, Configured: true, Available: true, Source: "onvif"},
+			&channel.Capability{Operation: capability.OpPTZ, Supported: true, Configured: true, Available: true, Source: device.ProtocolONVIF},
+			&channel.Capability{Operation: capability.OpPreset, Supported: true, Configured: true, Available: true, Source: device.ProtocolONVIF},
 		)
 	}
 	return caps
