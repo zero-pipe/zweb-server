@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -106,4 +108,29 @@ func (c *ZCSClient) RecordList(ctx context.Context, ip string, httpPort int, sec
 		out = append(out, ZCSTask{Channel: it.Channel, Recording: it.Recording != 0, Online: it.Online != 0, StartedMs: it.StartedMs})
 	}
 	return out, nil
+}
+
+// RecordDelete 删除若干录像槽（按槽号，逗号分隔）。返回 ZCS 实际删除的槽数。
+// ZCS 只对“已封口且无读者”的槽生效；正在播放/未封口的槽不会被删（deleted 计数不含它）。
+func (c *ZCSClient) RecordDelete(ctx context.Context, ip string, httpPort int, secret string, slots []uint32) (int, error) {
+	if len(slots) == 0 {
+		return 0, fmt.Errorf("无待删除槽位")
+	}
+	parts := make([]string, 0, len(slots))
+	for _, s := range slots {
+		parts = append(parts, strconv.FormatUint(uint64(s), 10))
+	}
+	q := url.Values{}
+	q.Set("slots", strings.Join(parts, ","))
+	r, err := c.call(ctx, ip, httpPort, secret, "zstorage/record/delete", q)
+	if err != nil {
+		return 0, err
+	}
+	var data struct {
+		Deleted int `json:"deleted"`
+	}
+	if len(r.Data) > 0 {
+		_ = json.Unmarshal(r.Data, &data)
+	}
+	return data.Deleted, nil
 }

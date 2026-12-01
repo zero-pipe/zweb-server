@@ -24,3 +24,8 @@ export function disableDeviceRecord(deviceId) {
 export function listCloudRecords(channelId, startMs, endMs) {
   return request.get('/cloud-records', { params: { channelId, start: startMs, end: endMs } })
 }
+
+// 删除云端录像片段（不可恢复）
+export function deleteCloudRecord(id) {
+  return request.delete(`/cloud-records/${id}`)
+}

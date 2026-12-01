@@ -47,9 +47,10 @@
         <el-table-column label="大小" width="110" align="center">
           <template v-slot:default="{ row }">{{ fmtSize(row.sizeBytes) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="130" fixed="right">
           <template v-slot:default="{ row }">
             <el-button type="text" size="small" @click="play(row)">播放</el-button>
+            <el-button type="text" size="small" class="btn-danger" @click="del(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -59,7 +60,7 @@
 
 <script>
 import { listDevices, listDeviceChannels } from '@/api/device'
-import { listCloudRecords } from '@/api/record'
+import { listCloudRecords, deleteCloudRecord } from '@/api/record'
 
 const DAY_MS = 24 * 3600 * 1000
 
@@ -162,6 +163,15 @@ export default {
       const title = `${this.channelName()} 回放 ${this.fmtClock(seg.startMs)}`
       this.$player.openUrl(url, title)
     },
+    del(row) {
+      this.$confirm('删除后不可恢复，确定删除该录像片段吗？', '删除确认', {
+        type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+      }).then(() => {
+        return deleteCloudRecord(row.id)
+          .then(() => { this.$message.success('已删除'); this.loadSegs() })
+          .catch((e) => { this.$message.error((e && e.message) || '删除失败') })
+      }).catch(() => {})
+    },
     channelName() {
       const c = this.channelOptions.find((x) => x.id === this.channelId)
       return (c && c.name) || '通道'
@@ -211,4 +221,6 @@ export default {
   background: $brandBlue; opacity: 0.85; cursor: pointer; transition: opacity 0.15s;
   &:hover { opacity: 1; }
 }
+.btn-danger { color: $danger; }
+.btn-danger:hover, .btn-danger:focus { color: $danger; opacity: 0.8; }
 </style>

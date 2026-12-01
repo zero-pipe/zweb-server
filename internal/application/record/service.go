@@ -44,6 +44,8 @@ type StorageClient interface {
 	RecordStart(ctx context.Context, ip string, httpPort int, secret, channel, pullURL string) error
 	RecordStop(ctx context.Context, ip string, httpPort int, secret, channel string) error
 	RecordList(ctx context.Context, ip string, httpPort int, secret string) ([]StorageTask, error)
+	// RecordDelete 删除录像槽，返回实际删除槽数（正在播放/未封口的槽不删）。
+	RecordDelete(ctx context.Context, ip string, httpPort int, secret string, slots []uint32) (int, error)
 }
 
 // PSEvent ZCS on_record_ps 封口回调载荷。
@@ -457,6 +459,33 @@ func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs in
 	url := fmt.Sprintf("http://%s:%d/playback/%s_%d.flv?start=%d&end=%d",
 		node.IP, node.HTTPPort, key, rec.SlotID, offset, remain)
 	return &PlaybackResult{URL: url, StartMs: rec.StartMs + offset, DurationMs: remain}, nil
+}
+
+// DeleteCloud 删除云端录像片段（不可恢复）：先删 ZCS 存储槽，真正删成功后才删数据库记录。
+// ZCS 只对“已封口且无读者”的槽生效；若片段正在回放或尚未封口，删除失败并保留记录，提示稍后重试。
+func (s *Service) DeleteCloud(ctx context.Context, segmentID int64) error {
+	rec, err := s.plans.GetCloudRecord(segmentID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return errors.New("录像片段不存在")
+	}
+	node, err := s.pickStorageNode()
+	if err != nil {
+		return err
+	}
+	deleted, err := s.store.RecordDelete(ctx, node.IP, node.HTTPPort, node.Secret, []uint32{uint32(rec.SlotID)})
+	if err != nil {
+		return fmt.Errorf("删除存储片段失败: %w", err)
+	}
+	if deleted < 1 {
+		return errors.New("删除失败：片段可能正在播放或尚未封口，请稍后重试")
+	}
+	if err := s.plans.DeleteCloudRecord(segmentID); err != nil {
+		return fmt.Errorf("存储已删除，但记录清理失败: %w", err)
+	}
+	return nil
 }
 
 // IngestRecordPS 处理 ZCS on_record_ps：解析 channel_key 回填 device/channel id 后入库。

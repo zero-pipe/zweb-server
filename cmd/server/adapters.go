@@ -162,3 +162,7 @@ func (a storageAdapter) RecordList(ctx context.Context, ip string, httpPort int,
 	}
 	return out, nil
 }
+
+func (a storageAdapter) RecordDelete(ctx context.Context, ip string, httpPort int, secret string, slots []uint32) (int, error) {
+	return a.c.RecordDelete(ctx, ip, httpPort, secret, slots)
+}

@@ -181,6 +181,11 @@ func (r *RecordRepository) GetCloudRecord(id int64) (*record.CloudRecord, error)
 	return cloudModelToDomain(&row), nil
 }
 
+// DeleteCloudRecord 删除单条云端录像片段记录（物理录像文件由 ZCS 侧删除）。
+func (r *RecordRepository) DeleteCloudRecord(id int64) error {
+	return r.db.Where("id = ?", id).Delete(&model.CloudRecord{}).Error
+}
+
 // ===== 映射 =====
 
 func planModelToDomain(m *model.RecordPlan) *record.Plan {

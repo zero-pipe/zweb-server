@@ -142,6 +142,7 @@ func NewRouter(
 				recordPlans.POST("/:deviceId/disable", recordHandler.Disable)
 			}
 			api.GET("/cloud-records", recordHandler.ListCloud)
+			api.DELETE("/cloud-records/:id", recordHandler.DeleteCloud)
 
 			infra := api.Group("/infra")
 			{

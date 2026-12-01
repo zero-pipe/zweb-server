@@ -892,7 +892,7 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 | 存储 | 基础设施 | /infra | **实现（配置页）** | config.yaml（mysql/redis）/ object_store_config / mqtt_config | config.yaml（mysql/redis）/ object_store_config / mqtt_config |
 | 存储 | 存储节点 | /storageNode | **实现（自注册展示）** | storage_node | storage_node |
 | 存储 | 录制计划 | /recordPlan | **实现（设备维度连续录制）** | device + record_plan | record_plan / record_plan_channel |
-| 存储 | 云端录像 | /cloudRecord | **实现（按通道按天时间轴回放）** | channel + cloud_record | cloud_record |
+| 存储 | 云端录像 | /cloudRecord | **实现（按通道按天时间轴回放 + 片段删除/不可恢复）** | channel + cloud_record | cloud_record |
 | 组织 | 行政区划 | /region | **实现（C 切片）** | region | region / catalog / region_code_mapping |
 | 组织 | 业务分组 | /group | **实现（C 切片）** | group | group / catalog |
 | 运维 | 接入鉴权 | /accessToken | **实现** | access_token | access_token |
@@ -1075,7 +1075,9 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 > 回放直连 ZCS HTTP-FLV：`<playBase>_<slot>.flv?start=0&end=<段时长ms>`，其中 `playBase=http://<ZCS>:<httpPort>/playback/<设备内码>_<通道内码>`。ZCS 无会话内 seek，换片段即换 url 重播（同 zplayer）。
 
 - 顶部：设备下拉、通道下拉（仅 video_sensor）、日期选择 + 快捷「今天/昨天/前天」。
-- 主体：24h 轨道（每 6 小时刻度，录像片段着色块，hover 显示时间范围）+ 当日片段列表（时间范围/时长/大小/播放）。
+- 主体：24h 轨道（每 6 小时刻度，录像片段着色块，hover 显示时间范围）+ 当日片段列表（时间范围/时长/大小/播放/**删除**）。
+- 删除片段：**不可恢复**（二次确认）。后端先调 ZCS `GET /index/api/zstorage/record/delete?slots=<slot>` 释放存储槽，**真正删成功后再删 `zws_cloud_record` 记录**；若片段正在回放或尚未封口（ZCS 只对已封口且无读者的槽生效）则失败保留并提示稍后重试。接口：`DELETE /api/v1/cloud-records/:id`。
+  - 说明：ZCS 删除是把槽 `reset→FREE`（槽复用后覆盖），非安全擦除，但片段从系统内不再可访问/回放。
 - 保留天数说明：由 ZCS 存储节点全局配置决定，本页不单独设置。
 - 数据源：`GET /api/v1/cloud-records?channelId=&start=&end=`（查 `zws_cloud_record`，按 `channel_id+start_ms` 索引）；片段由 ZCS `on_record_ps` 封口回调登记（`POST /index/hook/on_record_ps`）。
 - 空态：`请选择设备与通道`、`该日暂无录像`。

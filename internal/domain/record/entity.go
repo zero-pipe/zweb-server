@@ -77,4 +77,5 @@ type Repository interface {
 	UpsertCloudRecord(r *CloudRecord) error
 	ListCloudRecords(channelID, fromMs, toMs int64) ([]*CloudRecord, error)
 	GetCloudRecord(id int64) (*CloudRecord, error)
+	DeleteCloudRecord(id int64) error
 }
