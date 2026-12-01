@@ -39,7 +39,6 @@
 import Map from 'ol/Map'
 import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
-import OSM from 'ol/source/OSM'
 import XYZ from 'ol/source/XYZ'
 import VectorLayer from 'ol/layer/Vector'
 import VectorSource from 'ol/source/Vector'
@@ -50,8 +49,7 @@ import CircleStyle from 'ol/style/Circle'
 import Stroke from 'ol/style/Stroke'
 import Fill from 'ol/style/Fill'
 import { fromLonLat, toLonLat } from 'ol/proj'
-
-const DEFAULT_CENTER = [117.227239, 31.820586] // 合肥，仅作初始视野
+import { DEFAULT_CENTER as SHARED_CENTER, GAODE_TILES, wgs84ToGcj02, gcj02ToWgs84 } from './olMapBase'
 
 export default {
   name: 'MapPicker',
@@ -83,7 +81,7 @@ export default {
       if (!this.$refs.mapEl) return
       const source = this.tileUrl
         ? new XYZ({ url: this.tileUrl, crossOrigin: 'anonymous' })
-        : new OSM()
+        : new XYZ({ urls: GAODE_TILES, crossOrigin: 'anonymous' })
 
       this.markerSource = new VectorSource()
       const markerLayer = new VectorLayer({
@@ -99,23 +97,24 @@ export default {
 
       const hasCenter = Array.isArray(this.center) && this.center.length === 2 &&
         this.center[0] != null && this.center[1] != null
-      const center = hasCenter ? this.center : DEFAULT_CENTER
+      const wgsCenter = hasCenter ? this.center : SHARED_CENTER
+      const gcjCenter = wgs84ToGcj02(wgsCenter[0], wgsCenter[1])
 
       this.map = new Map({
         target: this.$refs.mapEl,
         layers: [new TileLayer({ source }), markerLayer],
         view: new View({
-          center: fromLonLat(center),
-          zoom: hasCenter ? this.zoom : 6
+          center: fromLonLat(gcjCenter),
+          zoom: hasCenter ? this.zoom : 12
         })
       })
 
-      if (hasCenter) this.setMarker(this.center)
+      if (hasCenter) this.setMarker(gcjCenter)
 
       this.map.on('singleclick', (evt) => {
-        const lonlat = toLonLat(evt.coordinate)
-        this.picked = lonlat
-        this.setMarker(lonlat)
+        const gcj = toLonLat(evt.coordinate) // 底图为 GCJ02
+        this.picked = gcj02ToWgs84(gcj[0], gcj[1]) // 存 WGS84
+        this.setMarker(gcj)
       })
       setTimeout(() => this.map && this.map.updateSize(), 50)
     },

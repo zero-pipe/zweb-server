@@ -411,4 +411,12 @@ export default {
   background: $playerCtrlDivider;
   margin: 0 4px;
 }
+
+/* 画面保持原始宽高比：在 16:9 舞台内 letterbox，不拉伸变形 */
+.jessibuca-container ::v-deep video,
+.jessibuca-container ::v-deep canvas {
+  object-fit: contain !important;
+  width: 100% !important;
+  height: 100% !important;
+}
 </style>
