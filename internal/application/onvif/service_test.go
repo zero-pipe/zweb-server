@@ -44,11 +44,11 @@ func TestIsActiveState(t *testing.T) {
 }
 
 func TestBuildCapabilities(t *testing.T) {
-	noPTZ := buildCapabilities(&Profile{})
+	noPTZ := buildCapabilities(false)
 	if len(noPTZ) != 2 || noPTZ[0].Operation != "play" || noPTZ[1].Operation != "event" {
 		t.Errorf("unexpected caps without PTZ: %+v", noPTZ)
 	}
-	withPTZ := buildCapabilities(&Profile{HasPTZ: true})
+	withPTZ := buildCapabilities(true)
 	if len(withPTZ) != 4 {
 		t.Errorf("expected 4 caps with PTZ, got %d", len(withPTZ))
 	}
@@ -56,5 +56,65 @@ func TestBuildCapabilities(t *testing.T) {
 		if !c.Usable() {
 			t.Errorf("capability %s should be usable", c.Operation)
 		}
+	}
+}
+
+func TestGroupProfilesBySource(t *testing.T) {
+	groups := groupProfilesBySource([]*Profile{
+		{Token: "Profile_1", VideoSourceToken: "VideoSource_1", Name: "mainStream"},
+		{Token: "Profile_2", VideoSourceToken: "VideoSource_1", Name: "subStream"},
+		{Token: "Profile_3", VideoSourceToken: "VideoSource_2", Name: "mainStream"},
+		{Token: ""}, // 无 token 的 profile 被忽略
+	})
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups, got %d", len(groups))
+	}
+	if groups[0].key != "VideoSource_1" || len(groups[0].profiles) != 2 {
+		t.Errorf("unexpected group0: %+v", groups[0])
+	}
+	if groups[1].key != "VideoSource_2" || len(groups[1].profiles) != 1 {
+		t.Errorf("unexpected group1: %+v", groups[1])
+	}
+
+	// 设备未上报 videoSourceToken：按组先后生成 source_N
+	groups = groupProfilesBySource([]*Profile{{Token: "P1"}, {Token: "P2"}})
+	if len(groups) != 2 || groups[0].key != "source_1" || groups[1].key != "source_2" {
+		t.Errorf("unexpected fallback keys: %+v", groups)
+	}
+}
+
+func TestAssignStreamRoles(t *testing.T) {
+	cases := []struct {
+		names []string
+		want  []string
+	}{
+		{[]string{"mainStream", "subStream"}, []string{"main", "sub"}},
+		{[]string{"subStream", "mainStream"}, []string{"sub", "main"}},
+		{[]string{"thirdStream", "mainStream", "subStream"}, []string{"third", "main", "sub"}},
+		{[]string{"Profile_1", "Profile_2", "Profile_3"}, []string{"main", "sub", "third"}},
+		{[]string{"mainStream", "Profile_2"}, []string{"main", "sub"}},
+		{[]string{"a", "b", "c", "d"}, []string{"main", "sub", "third", ""}},
+	}
+	for _, c := range cases {
+		ps := make([]*Profile, len(c.names))
+		for i, n := range c.names {
+			ps[i] = &Profile{Name: n}
+		}
+		got := assignStreamRoles(ps)
+		for i := range c.want {
+			if got[i] != c.want[i] {
+				t.Errorf("assignStreamRoles(%v) = %v, want %v", c.names, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+func TestDeviceChannelName(t *testing.T) {
+	if got := deviceChannelName("大厅球机", 2); got != "大厅球机_channel_2" {
+		t.Errorf("deviceChannelName = %q", got)
+	}
+	if got := deviceChannelName("  ", 1); got != "device_channel_1" {
+		t.Errorf("deviceChannelName empty = %q", got)
 	}
 }

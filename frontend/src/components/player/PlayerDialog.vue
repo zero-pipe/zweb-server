@@ -55,6 +55,7 @@ export default {
   components: { Jessibuca },
   props: {
     visible: { type: Boolean, default: false },
+    // channel: { id, name, role? }；role 为 ONVIF 码流（main/sub/third），缺省主码流
     channel: { type: Object, default: () => ({}) },
     // directUrl 非空时进入点播模式：直接播放该 FLV 地址，不做 live start/stop。
     directUrl: { type: String, default: '' },
@@ -125,7 +126,7 @@ export default {
       this.streamUrl = ''
       this.loading = true
       this.playing = false
-      startLive(this.channel.id)
+      startLive(this.channel.id, { role: this.channel.role || '' })
         .then((res) => {
           const url = res && res.urls && res.urls.flv
           if (!url) throw new Error('上游未返回播放地址')
@@ -143,7 +144,7 @@ export default {
     },
     onClosed() {
       if (!this.isVod && this.channel && this.channel.id) {
-        stopLive(this.channel.id).catch(() => {})
+        stopLive(this.channel.id, { role: this.channel.role || '' }).catch(() => {})
       }
       this.streamUrl = ''
       this.playing = false

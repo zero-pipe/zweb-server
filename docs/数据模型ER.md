@@ -60,12 +60,13 @@
 
 **`zws_access_binding` 接入绑定**（设备 1:1）：`device_id` 唯一；`protocol`(gb28181/onvif) + `external_id`（GB码/ONVIF地址）复合唯一（`NULLIF('')`）；`config_json` 存协议凭据（对外脱敏）；`last_seen` 心跳(unix ms)。
 
-**`zws_channel` 通道**：`internal_code` UK、`gb_code`（函数唯一）、`external_key`（协议侧标识）、`kind`（video_sensor 等）、`online/status`；`device_id` 外键。
+**`zws_channel` 通道**：`internal_code` UK、`gb_code`（函数唯一）、`external_key`（协议侧标识：GB 通道号 / ONVIF 物理视频源 `videoSourceToken`）、`kind`（video_sensor 等）、`online/status`；`device_id` 外键。
+> 归一化：**一个物理视频源 = 一个通道**（ONVIF 同源的多个 profile 不再拆成多个通道）；通道默认名 `<设备名称>_channel_<物理通道号>`（与国标兜底命名一致），用户改名在重同步时保留。
 > 不变量：通道归属只认 `zws_catalog`（C 切片）；`channel_ext.gb_json` 是协议原始存档，禁止用于归属查询。
 
 **`zws_device_ext` / `zws_channel_ext`**：经纬度、地图层级、PTZ 类型、方位、`gb_json`、`extra_json` 等易变信息（与主表 1:1）。
 
-**`zws_stream_profile` 码流**：`(channel_id, role)` 唯一，`selector_json` 存协议选择器（ONVIF：`{"profileToken":"…","videoSourceToken":"…"}`；事件按 `videoSourceToken` 归属主码流通道）。
+**`zws_stream_profile` 码流**：`(channel_id, role)` 唯一，`role ∈ main/sub/third`（主/子/第三码流）；`selector_json` 存协议选择器（ONVIF：`{"profileToken":"…","videoSourceToken":"…"}`；事件按通道 `external_key` 归属，预览按 `role` 选择 profile）。
 
 ### 2.3 B 切片：能力体系（第 1 批）
 

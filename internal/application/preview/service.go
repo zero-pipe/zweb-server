@@ -110,12 +110,13 @@ func NewService(channels channel.Repository, devices device.Repository, nodes do
 }
 
 // Start 开始预览某通道，按协议取流：GB 走 SIP INVITE，ONVIF 走媒体节点 RTSP 拉流代理。
-func (s *Service) Start(ctx context.Context, channelID int64) (*StreamResult, error) {
+// role 仅 ONVIF 有多个码流时生效（main/sub/third），空表示主码流。
+func (s *Service) Start(ctx context.Context, channelID int64, role string) (*StreamResult, error) {
 	ch, dev, binding, err := s.resolve(channelID)
 	if err != nil {
 		return nil, err
 	}
-	app, stream := liveApp, liveStream(dev, ch)
+	app, stream := liveApp, liveStreamRole(dev, ch, role)
 	if stream == "" {
 		return nil, ErrInternalCodeMiss
 	}
@@ -146,7 +147,7 @@ func (s *Service) Start(ctx context.Context, channelID int64) (*StreamResult, er
 		if s.onvif == nil {
 			return nil, ErrONVIFDisabled
 		}
-		profileToken, err := s.onvifProfileToken(ch.ID)
+		profileToken, err := s.onvifProfileToken(ch.ID, role)
 		if err != nil {
 			return nil, err
 		}
@@ -188,13 +189,13 @@ func (s *Service) startGB(ctx context.Context, node domainmedia.MediaServer, bin
 	return nil
 }
 
-// Stop 停止预览某通道：GB 走 BYE+关 RTP；ONVIF 删除拉流代理；随后关流。
-func (s *Service) Stop(ctx context.Context, channelID int64) error {
+// Stop 停止预览某通道：GB 走 BYE+关 RTP；ONVIF 删除拉流代理；随后关流。role 与 Start 对应。
+func (s *Service) Stop(ctx context.Context, channelID int64, role string) error {
 	ch, dev, binding, err := s.resolve(channelID)
 	if err != nil {
 		return err
 	}
-	stream := liveStream(dev, ch)
+	stream := liveStreamRole(dev, ch, role)
 	if stream == "" {
 		return ErrInternalCodeMiss
 	}
@@ -234,13 +235,17 @@ func (s *Service) Stop(ctx context.Context, channelID int64) error {
 	return nil
 }
 
-// onvifProfileToken 取通道主码流的 profile token（ONVIF 取流与事件归属共用）。
-func (s *Service) onvifProfileToken(channelID int64) (string, error) {
+// onvifProfileToken 取通道指定码流的 profile token（role 为空按主码流；找不到再回落主码流/默认码流）。
+func (s *Service) onvifProfileToken(channelID int64, role string) (string, error) {
 	profiles, err := s.channels.ListProfiles(channelID)
 	if err != nil {
 		return "", err
 	}
-	var fallback string
+	want := role
+	if want == "" {
+		want = channel.RoleMain
+	}
+	var mainToken, defaultToken, firstToken string
 	for _, p := range profiles {
 		var sel struct {
 			ProfileToken string `json:"profileToken"`
@@ -248,17 +253,28 @@ func (s *Service) onvifProfileToken(channelID int64) (string, error) {
 		if json.Unmarshal([]byte(p.Selector), &sel) != nil || sel.ProfileToken == "" {
 			continue
 		}
-		if p.Role == channel.RoleMain || p.IsDefault {
+		if firstToken == "" {
+			firstToken = sel.ProfileToken
+		}
+		if p.Role == want {
 			return sel.ProfileToken, nil
 		}
-		if fallback == "" {
-			fallback = sel.ProfileToken
+		if p.Role == channel.RoleMain && mainToken == "" {
+			mainToken = sel.ProfileToken
+		}
+		if p.IsDefault && defaultToken == "" {
+			defaultToken = sel.ProfileToken
 		}
 	}
-	if fallback == "" {
-		return "", ErrNoProfile
+	switch {
+	case mainToken != "":
+		return mainToken, nil
+	case defaultToken != "":
+		return defaultToken, nil
+	case firstToken != "":
+		return firstToken, nil
 	}
-	return fallback, nil
+	return "", ErrNoProfile
 }
 
 // ListSessions 当前活动媒体会话（排障用）。先取快照再补名称，避免持锁查库。
@@ -356,6 +372,16 @@ func liveStream(dev *device.Device, ch *channel.Channel) string {
 		return ""
 	}
 	return d + "_" + c
+}
+
+// liveStreamRole 流标识按码流区分：主码流沿用 <设备内码>_<通道内码>（与录制/存储 channel_key 一致），
+// 非主码流追加角色后缀，避免同一通道不同码流复用同一会话/地址。
+func liveStreamRole(dev *device.Device, ch *channel.Channel, role string) string {
+	base := liveStream(dev, ch)
+	if base == "" || role == "" || role == channel.RoleMain {
+		return base
+	}
+	return base + "_" + role
 }
 
 func playURLs(node domainmedia.MediaServer, app, stream string) map[string]string {

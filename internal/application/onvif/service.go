@@ -335,6 +335,8 @@ func bindingCredentials(b *device.Binding) (string, string) {
 }
 
 // syncWithClient 用已连接会话做一次完整同步（信息 + profile → 通道/码流/能力）。
+// 归一化：一个物理视频源（videoSourceToken）= 一个通道；该源下的 profile 作为
+// 该通道的码流（主/子/第三）落 zws_stream_profile，不再把每条码流当成独立通道。
 func (s *Service) syncWithClient(ctx context.Context, d *device.Device, b *device.Binding, client Client) (int, error) {
 	info, err := client.DeviceInformation(ctx)
 	if err != nil {
@@ -348,30 +350,24 @@ func (s *Service) syncWithClient(ctx context.Context, d *device.Device, b *devic
 
 	s.applyInfo(d, info)
 	now := s.now()
-	keep := make([]string, 0, len(profiles))
-	for i, p := range profiles {
-		token := strings.TrimSpace(p.Token)
-		if token == "" {
-			continue
-		}
-		keep = append(keep, token)
-		existing, _ := s.channels.GetChannelByExternalKey(d.ID, token)
+	groups := groupProfilesBySource(profiles)
+	keep := make([]string, 0, len(groups))
+	for gi, g := range groups {
+		existing, _ := s.channels.GetChannelByExternalKey(d.ID, g.key)
 		internal := ""
 		if existing != nil {
 			internal = existing.InternalCode
 		}
 		if internal == "" {
-			internal = "C" + strings.ToUpper(fmt.Sprintf("%x", now.UnixNano()+int64(i)))
+			internal = "C" + strings.ToUpper(fmt.Sprintf("%x", now.UnixNano()+int64(gi)))
 		}
-		name := strings.TrimSpace(p.Name)
-		if name == "" {
-			name = fmt.Sprintf("通道%d", i+1)
-		}
+		// 默认名与国标一致：<设备名称>_channel_<物理通道号>；用户改名则保留。
+		name := deviceChannelName(d.Name, gi+1)
 		if existing != nil && strings.TrimSpace(existing.Name) != "" {
-			name = existing.Name // 保留用户改名
+			name = existing.Name
 		}
 		ch := &channel.Channel{
-			DeviceID: d.ID, InternalCode: internal, ExternalKey: token,
+			DeviceID: d.ID, InternalCode: internal, ExternalKey: g.key,
 			Kind: channel.KindVideoSensor, Name: name, Online: true, Status: channel.StatusOn,
 			CreateTime: now.Format(timeLayout), UpdateTime: now.Format(timeLayout),
 		}
@@ -379,29 +375,40 @@ func (s *Service) syncWithClient(ctx context.Context, d *device.Device, b *devic
 		if err != nil {
 			continue
 		}
+		keep = append(keep, g.key)
+
+		// 通道扩展：该物理通道下任一码流支持云台即标 PTZ 类型（仅客户端播放器使用）。
+		hasPTZ := false
+		for _, p := range g.profiles {
+			if p.HasPTZ {
+				hasPTZ = true
+				break
+			}
+		}
 		ext := &channel.Ext{Enabled: true}
-		if p.HasPTZ {
-			ext.PTZType = 3 // 与国标球机一致；仅客户端播放器使用
+		if hasPTZ {
+			ext.PTZType = 3 // 与国标球机一致
 		}
 		_ = s.channels.UpsertExt(saved.ID, ext)
 
-		role := channel.RoleSub
-		switch i {
-		case 0:
-			role = channel.RoleMain
-		case 2:
-			role = channel.RoleThird
+		// 码流：同一通道下按主/子/第三落 stream_profile。
+		roles := assignStreamRoles(g.profiles)
+		for pi, p := range g.profiles {
+			role := roles[pi]
+			if role == "" {
+				continue // 超过三种码流的 profile 暂不落库
+			}
+			selector, _ := json.Marshal(map[string]string{
+				"profileToken":     p.Token,
+				"videoSourceToken": p.VideoSourceToken,
+			})
+			_ = s.channels.UpsertProfile(&channel.Profile{
+				ChannelID: saved.ID, Role: role, Name: p.Name,
+				Selector: string(selector), Codec: p.Codec, Resolution: p.Resolution,
+				IsDefault: role == channel.RoleMain,
+			})
 		}
-		selector, _ := json.Marshal(map[string]string{
-			"profileToken":     token,
-			"videoSourceToken": p.VideoSourceToken,
-		})
-		_ = s.channels.UpsertProfile(&channel.Profile{
-			ChannelID: saved.ID, Role: role, Name: p.Name,
-			Selector: string(selector), Codec: p.Codec, Resolution: p.Resolution,
-			IsDefault: i == 0,
-		})
-		_ = s.channels.ReplaceCapabilities(saved.ID, buildCapabilities(p))
+		_ = s.channels.ReplaceCapabilities(saved.ID, buildCapabilities(hasPTZ))
 	}
 
 	if len(keep) > 0 {
@@ -409,6 +416,82 @@ func (s *Service) syncWithClient(ctx context.Context, d *device.Device, b *devic
 	}
 	s.markOnline(d.ID)
 	return len(keep), nil
+}
+
+// profileGroup 同一物理视频源下的 profile 集合。
+type profileGroup struct {
+	key      string // 通道 external_key：videoSourceToken；设备未上报时用 source_N
+	profiles []*Profile
+}
+
+// groupProfilesBySource 按 videoSourceToken 分组（保持设备上报顺序）。
+func groupProfilesBySource(profiles []*Profile) []*profileGroup {
+	var groups []*profileGroup
+	index := make(map[string]*profileGroup)
+	for _, p := range profiles {
+		if strings.TrimSpace(p.Token) == "" {
+			continue
+		}
+		key := strings.TrimSpace(p.VideoSourceToken)
+		if key == "" {
+			key = fmt.Sprintf("source_%d", len(groups)+1)
+		}
+		g, ok := index[key]
+		if !ok {
+			g = &profileGroup{key: key}
+			index[key] = g
+			groups = append(groups, g)
+		}
+		g.profiles = append(g.profiles, p)
+	}
+	return groups
+}
+
+// assignStreamRoles 为同一通道的 profile 分配主/子/第三码流角色（按名称优先，其次顺序），
+// 角色唯一；超过 3 条码流的返回空角色（不落库）。
+func assignStreamRoles(profiles []*Profile) []string {
+	order := []string{channel.RoleMain, channel.RoleSub, channel.RoleThird}
+	used := make(map[string]bool, len(order))
+	roles := make([]string, len(profiles))
+	next := 0
+	for i, p := range profiles {
+		role := roleByName(p.Name)
+		if role == "" || used[role] {
+			for next < len(order) && used[order[next]] {
+				next++
+			}
+			if next >= len(order) {
+				continue
+			}
+			role = order[next]
+		}
+		used[role] = true
+		roles[i] = role
+	}
+	return roles
+}
+
+// roleByName 按 profile 名称猜码流角色（mainStream / subStream / thirdStream、主/子/第三码流等）。
+func roleByName(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(n, "third") || strings.Contains(n, "3rd") || strings.Contains(n, "第三"):
+		return channel.RoleThird
+	case strings.Contains(n, "sub") || strings.Contains(n, "次要") || strings.Contains(n, "子码流"):
+		return channel.RoleSub
+	case strings.Contains(n, "main") || strings.Contains(n, "主码流"):
+		return channel.RoleMain
+	}
+	return ""
+}
+
+// deviceChannelName 默认通道名：<设备名称>_channel_<序号>（与国标兜底通道命名一致）。
+func deviceChannelName(deviceName string, no int) string {
+	base := strings.TrimSpace(deviceName)
+	if base == "" {
+		base = "device"
+	}
+	return fmt.Sprintf("%s_channel_%d", base, no)
 }
 
 func (s *Service) applyInfo(d *device.Device, info *Info) {
@@ -433,12 +516,12 @@ func (s *Service) applyInfo(d *device.Device, info *Info) {
 }
 
 // buildCapabilities 协议层能力自报（三态均真才可用；云台/预置位仅客户端播放器用）。
-func buildCapabilities(p *Profile) []*channel.Capability {
+func buildCapabilities(hasPTZ bool) []*channel.Capability {
 	caps := []*channel.Capability{
 		{Operation: capability.OpPlay, Supported: true, Configured: true, Available: true, Source: "onvif"},
 		{Operation: capability.OpEvent, Supported: true, Configured: true, Available: true, Source: "onvif"},
 	}
-	if p.HasPTZ {
+	if hasPTZ {
 		caps = append(caps,
 			&channel.Capability{Operation: capability.OpPTZ, Supported: true, Configured: true, Available: true, Source: "onvif"},
 			&channel.Capability{Operation: capability.OpPreset, Supported: true, Configured: true, Available: true, Source: "onvif"},
@@ -598,11 +681,9 @@ func (s *Service) loop(ctx context.Context, deviceID int64, w *worker) {
 			client = c
 			s.setOnlineOnce(&online, deviceID)
 			lastProbe = s.now()
-			// 首次连通即发现通道（已有通道则跳过，避免反复全量写）。
-			if n, _ := s.channels.CountByDevice(deviceID); n == 0 {
-				if _, err := s.syncWithClient(ctx, d, b, client); err != nil {
-					s.logf("ONVIF 设备 %d 通道同步失败: %v", deviceID, err)
-				}
+			// 每次（重）连成功都做一次同步：刷新通道/码流的归一化形态与 profile 信息。
+			if _, err := s.syncWithClient(ctx, d, b, client); err != nil {
+				s.logf("ONVIF 设备 %d 通道同步失败: %v", deviceID, err)
 			}
 		} else if time.Since(lastProbe) >= heartbeatInterval {
 			lastProbe = s.now()
@@ -740,31 +821,17 @@ func (s *Service) handleNotifications(deviceID int64, d *device.Device, msgs []N
 	}
 }
 
-// resolveChannel 事件源 → 通道：优先按 profile 的 videoSourceToken 匹配主码流通道，
+// resolveChannel 事件源 → 通道：channel.external_key 即物理视频源 token，直接匹配；
 // 匹配不到且设备只有一个通道时归到该通道。
 func (s *Service) resolveChannel(deviceID int64, sourceToken string) *channel.Channel {
+	if sourceToken != "" {
+		if ch, err := s.channels.GetChannelByExternalKey(deviceID, sourceToken); err == nil && ch != nil {
+			return ch
+		}
+	}
 	channels, _, err := s.channels.ListChannels(deviceID, 1, 200, "")
 	if err != nil || len(channels) == 0 {
 		return nil
-	}
-	if sourceToken != "" {
-		for _, ch := range channels {
-			profiles, err := s.channels.ListProfiles(ch.ID)
-			if err != nil {
-				continue
-			}
-			for _, p := range profiles {
-				var sel struct {
-					VideoSourceToken string `json:"videoSourceToken"`
-				}
-				if json.Unmarshal([]byte(p.Selector), &sel) != nil {
-					continue
-				}
-				if sel.VideoSourceToken == sourceToken && p.Role == channel.RoleMain {
-					return ch
-				}
-			}
-		}
 	}
 	if len(channels) == 1 {
 		return channels[0]

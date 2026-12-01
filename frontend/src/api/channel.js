@@ -11,11 +11,12 @@ export function updateChannel(id, data) {
 }
 
 // 开始预览（返回 { stream, urls:{flv,hls,rtsp,whep,ws} }）
-export function startLive(id) {
-  return request.post(`/channels/${id}/live/start`)
+// role：ONVIF 多码流可选 main/sub/third，缺省主码流
+export function startLive(id, data) {
+  return request.post(`/channels/${id}/live/start`, data || {})
 }
 
 // 停止预览
-export function stopLive(id) {
-  return request.post(`/channels/${id}/live/stop`)
+export function stopLive(id, data) {
+  return request.post(`/channels/${id}/live/stop`, data || {})
 }

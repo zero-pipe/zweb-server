@@ -34,7 +34,7 @@ type ListInput struct {
 	Query    string
 }
 
-// ListByDevice 某设备的通道列表（含扩展，供展示类型/方位）。
+// ListByDevice 某设备的通道列表（含扩展与码流；码流用于 ONVIF 主/子/第三码流选择）。
 func (s *Service) ListByDevice(ctx context.Context, in ListInput) ([]*channel.Detail, int64, error) {
 	if in.Page <= 0 {
 		in.Page = 1
@@ -52,7 +52,11 @@ func (s *Service) ListByDevice(ctx context.Context, in ListInput) ([]*channel.De
 		if err != nil {
 			return nil, 0, err
 		}
-		out = append(out, &channel.Detail{Channel: ch, Ext: ext})
+		profiles, err := s.repo.ListProfiles(ch.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, &channel.Detail{Channel: ch, Ext: ext, Profiles: profiles})
 	}
 	return out, total, nil
 }

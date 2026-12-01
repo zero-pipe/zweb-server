@@ -33,6 +33,18 @@
             <el-input v-model="row.name" size="mini" maxlength="64" />
           </template>
         </el-table-column>
+        <el-table-column v-if="device.protocol === 'onvif'" label="码流" width="180">
+          <template v-slot:default="{ row }">
+            <el-select
+              v-model="row.streamRole"
+              size="mini"
+              :placeholder="row.streamOptions.length ? '选择码流' : '未同步'"
+              :disabled="!row.streamOptions.length"
+            >
+              <el-option v-for="o in row.streamOptions" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </template>
+        </el-table-column>
         <el-table-column label="通道类型" width="150">
           <template v-slot:default="{ row }">
             <el-select v-model="row.channelType" size="mini" clearable placeholder="未设">
@@ -94,6 +106,22 @@ const KIND_LABELS = {
   audio_input: '音频输入',
   alarm_input: '报警输入',
   metadata_source: '元数据'
+}
+
+// ONVIF 码流角色（与后端 zws_stream_profile.role 一致）
+const ROLE_LABELS = { main: '主码流', sub: '子码流', third: '第三码流' }
+const ROLE_ORDER = ['main', 'sub', 'third']
+
+// streamOptions 由通道码流生成下拉选项（主/子/第三码流，带分辨率）。
+function streamOptionsOf(profiles) {
+  const opts = (profiles || [])
+    .filter((p) => p && ROLE_LABELS[p.role])
+    .map((p) => ({
+      value: p.role,
+      label: p.resolution ? `${ROLE_LABELS[p.role]} · ${p.resolution}` : ROLE_LABELS[p.role]
+    }))
+  opts.sort((a, b) => ROLE_ORDER.indexOf(a.value) - ROLE_ORDER.indexOf(b.value))
+  return opts
 }
 
 const DIRECTION_OPTIONS = [
@@ -162,6 +190,7 @@ export default {
           this.list = rows.map((d) => {
             const c = d.channel || {}
             const ext = d.ext || {}
+            const streamOptions = streamOptionsOf(d.profiles)
             return {
               id: c.id,
               name: c.name,
@@ -170,7 +199,9 @@ export default {
               status: c.status,
               gbCode: c.gbCode,
               externalKey: c.externalKey,
-              direction: ext.direction || undefined
+              direction: ext.direction || undefined,
+              streamOptions,
+              streamRole: (streamOptions.find((o) => o.value === 'main') || streamOptions[0] || {}).value || ''
             }
           })
           this.total = (data && data.total) || 0
@@ -192,7 +223,7 @@ export default {
         .catch(() => {})
     },
     play(row) {
-      this.playerChannel = { id: row.id, name: row.name || '' }
+      this.playerChannel = { id: row.id, name: row.name || '', role: row.streamRole || '' }
       this.playerVisible = true
     }
   }
