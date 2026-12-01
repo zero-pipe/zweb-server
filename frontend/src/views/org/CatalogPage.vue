@@ -8,15 +8,15 @@
           <el-button type="text" icon="el-icon-plus" @click="openCreate(null)">新建根节点</el-button>
         </div>
         <div class="tree-actions">
-          <el-button size="mini" icon="el-icon-plus" :disabled="!current" @click="openCreate(current)">子节点</el-button>
-          <el-button size="mini" icon="el-icon-edit" :disabled="!current" @click="openEdit(current)">编辑</el-button>
-          <el-button size="mini" icon="el-icon-rank" :disabled="!current" @click="openMove">移动</el-button>
-          <el-button size="mini" icon="el-icon-delete" type="danger" plain :disabled="!current" @click="removeCurrent">删除</el-button>
+          <el-button class="act" size="mini" icon="el-icon-plus" :disabled="!current" @click="openCreate(current)">新建子节点</el-button>
+          <el-button class="act" size="mini" icon="el-icon-edit" :disabled="!current" @click="openEdit(current)">编辑</el-button>
+          <el-button class="act" size="mini" icon="el-icon-rank" :disabled="!current" @click="openMove">移动</el-button>
+          <el-button class="act" size="mini" icon="el-icon-delete" type="danger" plain :disabled="!current" @click="removeCurrent">删除</el-button>
         </div>
-        <div v-if="isRegion" class="tree-actions">
-          <el-button size="mini" plain icon="el-icon-magic-stick" @click="openBuild">一键建树</el-button>
-          <el-button size="mini" plain icon="el-icon-s-operation" @click="openMapping">编码映射</el-button>
-          <el-button size="mini" plain icon="el-icon-view" @click="openPreview">国标目录预览</el-button>
+        <div v-if="isRegion" class="tree-actions is-three">
+          <el-button class="act" size="mini" plain icon="el-icon-magic-stick" @click="openBuild">一键建树</el-button>
+          <el-button class="act" size="mini" plain icon="el-icon-s-operation" @click="openMapping">编码映射</el-button>
+          <el-button class="act" size="mini" plain icon="el-icon-view" @click="openPreview">目录预览</el-button>
         </div>
         <div class="tree-body">
           <el-tree
@@ -684,10 +684,22 @@ export default {
   .tree-title { font-weight: 600; color: $textMain; }
 }
 .tree-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: $space1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: $space2;
   margin-bottom: $space2;
+  &.is-three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .act {
+    width: 100%;
+    margin-left: 0 !important;
+    padding-left: 0;
+    padding-right: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 .tree-body {
   flex: 1;
