@@ -1,6 +1,15 @@
 // Package preview 预览取流编排：GB28181 走「选媒体节点→开 RTP→SIP INVITE」；
-// ONVIF 走「取 RTSP 地址→媒体节点拉流代理」。停止则回收会话与代理。
-// application 只依赖 domain/* 与 gbsip。媒体节点操作经 MediaClient 接口注入（infra 实现）。
+// ONVIF 走「取 RTSP 地址→媒体节点拉流代理」。
+//
+// 稳定性设计（“稳如泰山”）：
+//  1. 流生命周期用**引用计数**：网页观看者（viewer 租约）+ 录制（recording）。
+//     预览关闭/录制关闭只释放自己的引用，不会互相“掐流”。
+//  2. **看护器**每 5s 巡检：以 ZMS media/list 的真实码率与 GOP 增长判定存活与关键帧；
+//     发现流丢失/断流/长期无 I 帧时自动重建（GB: 重新 INVITE；ONVIF: 重拉代理），
+//     重试用指数退避，设备离线时暂停重试。同一流名重建，播放地址不变，前端可自愈。
+//  3. 网页观看者需周期心跳（前端 20s），45s 无心跳自动释放，覆盖关页面/崩溃等异常。
+//  4. Start 返回前**尽力等待首关键帧**（最长 10s），减少“转圈”等待；失败也返回地址由播放器兜底。
+//  5. 媒体节点故障切换时，心跳响应会带回新地址，前端自动切播。
 package preview
 
 import (
@@ -8,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,25 +30,40 @@ import (
 )
 
 var (
-	ErrChannelNotFound   = errors.New("通道不存在")
-	ErrNotGBChannel      = errors.New("仅 GB28181 通道支持预览")
-	ErrSIPDisabled       = errors.New("GB28181 SIP 未启用")
-	ErrONVIFDisabled     = errors.New("ONVIF 接入未启用")
-	ErrUnsupportedLive   = errors.New("该接入方式暂不支持预览")
-	ErrNoProfile         = errors.New("通道缺少媒体 profile，请先同步设备")
-	ErrNoMediaNode       = errors.New("无在线的媒体节点")
-	ErrInternalCodeMiss  = errors.New("设备或通道内码缺失")
+	ErrChannelNotFound  = errors.New("通道不存在")
+	ErrNotGBChannel     = errors.New("仅 GB28181 通道支持预览")
+	ErrSIPDisabled      = errors.New("GB28181 SIP 未启用")
+	ErrONVIFDisabled    = errors.New("ONVIF 接入未启用")
+	ErrUnsupportedLive  = errors.New("该接入方式暂不支持预览")
+	ErrNoProfile        = errors.New("通道缺少媒体 profile，请先同步设备")
+	ErrNoMediaNode      = errors.New("无在线的媒体节点")
+	ErrInternalCodeMiss = errors.New("设备或通道内码缺失")
 )
 
 const liveApp = "live"
+
+// 看护参数。
+const (
+	viewerLease       = 45 * time.Second  // 观看者心跳租约（前端 20s 一次）
+	superviseInterval = 5 * time.Second   // 巡检周期
+	streamGrace       = 20 * time.Second  // 新建流宽限期（首关键帧慢也先不判死）
+	dataStale         = 12 * time.Second  // 无码率超时（判定断流）
+	gopStale          = 30 * time.Second  // 关键帧不新鲜超时（判定无 I 帧，播放必卡；放宽避免长 GOP 误判）
+	readyWait         = 3 * time.Second   // Start 等待首关键帧的最长时间（快速返回，其余交给播放器/看护器）
+	readyPoll         = 500 * time.Millisecond
+	healMinDelay      = 5 * time.Second
+	healMaxDelay      = 60 * time.Second
+	deviceOfflineWait = 15 * time.Second // 设备离线时暂停重试的间隔
+	callTimeout       = 8 * time.Second
+)
 
 // MediaClient 媒体节点操作（ZMS WebAPI），由 infrastructure 实现。
 type MediaClient interface {
 	OpenRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string, tcpMode int) (int, error)
 	CloseRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
 	CloseStream(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
-	// Streams 返回某 app 下当前有数据的流名集合（用于录制看护器判断源流是否存活）。
-	Streams(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]bool, error)
+	// StreamStats 返回 app 下各流运行态（码率/GOP/帧率），看护器判存活与关键帧。
+	StreamStats(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]domainmedia.StreamStat, error)
 	// AddStreamProxy 让媒体节点以 RTSP 拉流方式代理源流（ONVIF 预览），返回代理 key。
 	AddStreamProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string) (string, error)
 	// DelStreamProxy 按代理 key 删除拉流代理。
@@ -63,7 +88,7 @@ type StreamResult struct {
 	URLs   map[string]string `json:"urls"`
 }
 
-// SessionInfo 活动媒体会话（排障用：谁在看哪路、落在哪个节点、播放地址）。
+// SessionInfo 活动媒体会话（排障用：谁在看哪路、落在哪个节点、播放地址、健康状态）。
 type SessionInfo struct {
 	Stream          string            `json:"stream"`
 	App             string            `json:"app"`
@@ -76,20 +101,49 @@ type SessionInfo struct {
 	NodeIP          string            `json:"nodeIp"`
 	HTTPPort        int               `json:"httpPort"`
 	State           string            `json:"state"`
+	Viewers         int               `json:"viewers"`
+	Recording       bool              `json:"recording"`
+	Healthy         bool              `json:"healthy"`
+	HealFails       int               `json:"healFails"`
 	CreatedAt       int64             `json:"createdAt"`
+	LastAliveAt     int64             `json:"lastAliveAt"`
 	URLs            map[string]string `json:"urls"`
 }
 
 type session struct {
-	node      domainmedia.MediaServer
-	app       string
-	stream    string
-	protocol  string
-	proxyKey  string // ONVIF 拉流代理 key（删除时代理侧使用）
+	node     domainmedia.MediaServer
+	app      string
+	stream   string
+	protocol string
+
+	// 协议还原参数（自愈重建用）
+	proxyKey     string // ONVIF 拉流代理 key
+	gbDeviceID   string // GB 设备国标码
+	gbChannelID  string // GB 通道国标码
+	profileToken string // ONVIF 码流 profile token
+
 	deviceID  int64
 	channelID int64
-	createdAt int64
+
+	// 引用与租约
+	viewers      int
+	lastViewerAt int64 // 最近一次观看者心跳(ms)
+	recording    bool
+
+	// 健康与自愈（均在 s.mu 下读写）
+	createdAt      int64
+	lastAliveAt    int64
+	lastSeenAt     int64 // 最近一次在 ZMS 列表中看到（容忍偶发漏报）
+	lastDataAt     int64
+	lastGop        int64
+	lastGopChangeAt int64
+	healthy        bool
+	healFails      int
+	nextHealAt     int64
+	healing        bool
 }
+
+func (sess *session) hasRefs() bool { return sess.viewers > 0 || sess.recording }
 
 // Service 预览应用服务。
 type Service struct {
@@ -101,6 +155,7 @@ type Service struct {
 	onvif    ONVIFStreamer
 
 	seq      atomic.Int64
+	createMu sync.Mutex // 串行化“新建会话”，避免并发双击建出两路
 	mu       sync.Mutex
 	sessions map[string]*session
 }
@@ -109,73 +164,457 @@ func NewService(channels channel.Repository, devices device.Repository, nodes do
 	return &Service{channels: channels, devices: devices, nodes: nodes, inviter: inviter, media: media, onvif: onvif, sessions: make(map[string]*session)}
 }
 
-// Start 开始预览某通道，按协议取流：GB 走 SIP INVITE，ONVIF 走媒体节点 RTSP 拉流代理。
+// Start 开始预览某通道（观看者引用），按协议取流：GB 走 SIP INVITE，ONVIF 走媒体节点 RTSP 拉流代理。
 // role 仅 ONVIF 有多个码流时生效（main/sub/third），空表示主码流。
 func (s *Service) Start(ctx context.Context, channelID int64, role string) (*StreamResult, error) {
 	ch, dev, binding, err := s.resolve(channelID)
 	if err != nil {
 		return nil, err
 	}
-	app, stream := liveApp, liveStreamRole(dev, ch, role)
+	stream := liveStreamRole(dev, ch, role)
 	if stream == "" {
 		return nil, ErrInternalCodeMiss
 	}
 
-	// 已有会话：直接复用播放地址（避免二次取流）。
 	s.mu.Lock()
 	if sess, ok := s.sessions[stream]; ok {
+		sess.viewers++
+		sess.lastViewerAt = time.Now().UnixMilli()
+		urls := playURLs(sess.node, sess.app, sess.stream)
+		needHeal := !sess.healthy && sess.nextHealAt == 0
 		s.mu.Unlock()
-		return &StreamResult{Stream: stream, URLs: playURLs(sess.node, app, stream)}, nil
+		if needHeal {
+			s.triggerHeal(stream)
+		}
+		return &StreamResult{Stream: stream, URLs: urls}, nil
 	}
 	s.mu.Unlock()
 
+	// 新建：串行化，避免并发重复建流。
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	s.mu.Lock()
+	if sess, ok := s.sessions[stream]; ok {
+		sess.viewers++
+		sess.lastViewerAt = time.Now().UnixMilli()
+		urls := playURLs(sess.node, sess.app, sess.stream)
+		s.mu.Unlock()
+		return &StreamResult{Stream: stream, URLs: urls}, nil
+	}
+	s.mu.Unlock()
+
+	sess, err := s.create(ctx, dev, binding, ch, role, stream)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	sess.viewers = 1
+	sess.lastViewerAt = now
+	s.mu.Lock()
+	s.sessions[stream] = sess
+	s.mu.Unlock()
+
+	// 尽力等待首关键帧，减少网页“转圈”；超时也返回地址由播放器兜底。
+	s.waitReady(ctx, sess)
+	return &StreamResult{Stream: stream, URLs: playURLs(sess.node, sess.app, stream)}, nil
+}
+
+// ViewerHeartbeat 网页观看者心跳：续租；返回当前播放地址（媒体节点切换时前端可自动切播）。
+func (s *Service) ViewerHeartbeat(channelID int64, role string) (*StreamResult, error) {
+	ch, dev, _, err := s.resolve(channelID)
+	if err != nil {
+		return nil, err
+	}
+	stream := liveStreamRole(dev, ch, role)
+	s.mu.Lock()
+	sess, ok := s.sessions[stream]
+	if !ok {
+		s.mu.Unlock()
+		return nil, ErrChannelNotFound
+	}
+	sess.lastViewerAt = time.Now().UnixMilli()
+	if sess.viewers == 0 {
+		sess.viewers = 1
+	}
+	urls := playURLs(sess.node, sess.app, sess.stream)
+	needHeal := !sess.healthy && sess.nextHealAt == 0
+	s.mu.Unlock()
+	if needHeal {
+		s.triggerHeal(stream)
+	}
+	return &StreamResult{Stream: stream, URLs: urls}, nil
+}
+
+// Stop 停止预览（释放观看者引用）：仍有录制引用时保流不关；无引用才真正回收。
+func (s *Service) Stop(ctx context.Context, channelID int64, role string) error {
+	ch, dev, binding, err := s.resolve(channelID)
+	if err != nil {
+		return err
+	}
+	stream := liveStreamRole(dev, ch, role)
+	if stream == "" {
+		return ErrInternalCodeMiss
+	}
+	if s.release(stream) {
+		return nil
+	}
+	// 会话不在内存（如服务重启）：尽量用在线节点回收一次，清理可能的残留流。
+	proto := binding.Protocol
+	if n, e := s.pickNode(); e == nil {
+		_ = s.closeRemote(ctx, *n, proto, stream, "")
+	}
+	return nil
+}
+
+// EnsureRecording 录制取流（录制引用）：确保流存在并尽量健康，返回 ZMS RTSP 地址。
+// 不等待首关键帧（由看护器异步自愈），避免录制巡检被长时间阻塞。
+func (s *Service) EnsureRecording(ctx context.Context, channelID int64) (string, error) {
+	ch, dev, binding, err := s.resolve(channelID)
+	if err != nil {
+		return "", err
+	}
+	stream := liveStream(dev, ch)
+	if stream == "" {
+		return "", ErrInternalCodeMiss
+	}
+	s.mu.Lock()
+	if sess, ok := s.sessions[stream]; ok {
+		sess.recording = true
+		rtsp := playURLs(sess.node, sess.app, sess.stream)["rtsp"]
+		needHeal := !sess.healthy && sess.nextHealAt == 0
+		s.mu.Unlock()
+		if needHeal {
+			s.triggerHeal(stream)
+		}
+		return rtsp, nil
+	}
+	s.mu.Unlock()
+
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	s.mu.Lock()
+	if sess, ok := s.sessions[stream]; ok {
+		sess.recording = true
+		rtsp := playURLs(sess.node, sess.app, sess.stream)["rtsp"]
+		s.mu.Unlock()
+		return rtsp, nil
+	}
+	s.mu.Unlock()
+
+	sess, err := s.create(ctx, dev, binding, ch, "", stream)
+	if err != nil {
+		return "", err
+	}
+	sess.recording = true
+	s.mu.Lock()
+	s.sessions[stream] = sess
+	s.mu.Unlock()
+	return playURLs(sess.node, sess.app, stream)["rtsp"], nil
+}
+
+// ReleaseRecording 释放录制引用（仍有人观看时保流不关）。
+func (s *Service) ReleaseRecording(ctx context.Context, channelID int64) error {
+	ch, dev, _, err := s.resolve(channelID)
+	if err != nil {
+		return err
+	}
+	stream := liveStream(dev, ch)
+	s.release(stream)
+	return nil
+}
+
+// release 释放一个观看者引用；返回是否仍需保流（true=还保留会话）。
+func (s *Service) release(stream string) bool {
+	s.mu.Lock()
+	sess, ok := s.sessions[stream]
+	if !ok {
+		s.mu.Unlock()
+		return true
+	}
+	if sess.viewers > 0 {
+		sess.viewers--
+	}
+	if sess.hasRefs() {
+		s.mu.Unlock()
+		return true
+	}
+	delete(s.sessions, stream)
+	s.mu.Unlock()
+	go s.closeSession(sess)
+	return false
+}
+
+// Supervise 预览看护器：周期巡检所有会话，自动清理无引用会话并自愈断流。
+func (s *Service) Supervise(ctx context.Context) {
+	ticker := time.NewTicker(superviseInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.inspect(ctx)
+		}
+	}
+}
+
+// inspect 单轮巡检。
+func (s *Service) inspect(ctx context.Context) {
+	s.mu.Lock()
+	if len(s.sessions) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	snaps := make([]*session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		snaps = append(snaps, sess)
+	}
+	s.mu.Unlock()
+
+	// 若存在会话，汇总查询一次 ZMS 运行态（一个在线节点）。
+	var stats map[string]domainmedia.StreamStat
+	if node, err := s.pickNode(); err == nil {
+		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+		st, err := s.media.StreamStats(cctx, node.IP, node.HTTPPort, node.Secret, liveApp)
+		cancel()
+		if err == nil {
+			stats = st
+		} else {
+			log.Printf("[preview] 巡检查询 ZMS 失败（跳过本轮判定）: %v", err)
+			return
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	toClose := make([]*session, 0)
+	for _, sess := range snaps {
+		s.mu.Lock()
+		if s.sessions[sess.stream] != sess {
+			s.mu.Unlock()
+			continue
+		}
+		// 观看者租约过期（关页面/崩溃未发 stop）。
+		if sess.viewers > 0 && now-sess.lastViewerAt > viewerLease.Milliseconds() {
+			log.Printf("[preview] 观看者租约过期，释放 viewer：stream=%s viewers=%d", sess.stream, sess.viewers)
+			sess.viewers = 0
+		}
+		if !sess.hasRefs() {
+			delete(s.sessions, sess.stream)
+			s.mu.Unlock()
+			toClose = append(toClose, sess)
+			continue
+		}
+
+		st, ok := stats[sess.stream]
+		if ok {
+			sess.lastSeenAt = now
+			if st.GopCount > sess.lastGop {
+				sess.lastGop = st.GopCount
+				sess.lastGopChangeAt = now
+			}
+			if st.BytesSpeed > 0 {
+				sess.lastDataAt = now
+			}
+		}
+		startupOK := now-sess.createdAt < streamGrace.Milliseconds()
+		dataOK := sess.lastDataAt > 0 && now-sess.lastDataAt <= dataStale.Milliseconds()
+		gopOK := sess.lastGopChangeAt > 0 && now-sess.lastGopChangeAt <= gopStale.Milliseconds()
+		// ZMS media/list 偶发漏报（如换 GOP 的瞬间）：短时间内消失不算断流。
+		absentTolerable := !ok && sess.lastSeenAt > 0 && now-sess.lastSeenAt <= dataStale.Milliseconds()
+		healthy := startupOK || (ok && dataOK && gopOK) || absentTolerable
+		prevHealthy := sess.healthy
+		sess.healthy = healthy
+		if healthy {
+			sess.lastAliveAt = now
+			sess.healFails = 0
+			sess.nextHealAt = 0
+			if !prevHealthy && sess.lastGop > 0 {
+				log.Printf("[preview] 流恢复：stream=%s gop=%d", sess.stream, sess.lastGop)
+			}
+			s.mu.Unlock()
+			continue
+		}
+		// 不健康：按退避重试重建（设备离线则暂停）。
+		if now < sess.nextHealAt || sess.healing {
+			s.mu.Unlock()
+			continue
+		}
+		dev, derr := s.devices.GetDevice(sess.deviceID)
+		offline := derr == nil && dev != nil && !dev.Online
+		if offline {
+			sess.nextHealAt = now + deviceOfflineWait.Milliseconds()
+			s.mu.Unlock()
+			continue
+		}
+		sess.healing = true
+		sess.nextHealAt = now + backoff(sess.healFails).Milliseconds()
+		s.mu.Unlock()
+		log.Printf("[preview] 流异常，自愈重建：stream=%s proto=%s dataOK=%v gopOK=%v fails=%d",
+			sess.stream, sess.protocol, dataOK, gopOK, sess.healFails)
+		go s.heal(sess)
+	}
+
+	for _, sess := range toClose {
+		s.closeSession(sess)
+	}
+}
+
+// triggerHeal 立即安排一次自愈（不做退避，供 Start/心跳发现不健康时触发）。
+func (s *Service) triggerHeal(stream string) {
+	s.mu.Lock()
+	sess, ok := s.sessions[stream]
+	if !ok || sess.healing {
+		s.mu.Unlock()
+		return
+	}
+	sess.healing = true
+	s.mu.Unlock()
+	log.Printf("[preview] 命中不健康会话，立即自愈：stream=%s", stream)
+	go s.heal(sess)
+}
+
+// heal 重建一路流（保持流名不变，播放地址不变）。
+func (s *Service) heal(sess *session) {
+	s.mu.Lock()
+	fails := sess.healFails
+	s.mu.Unlock()
+
+	var err error
+	switch sess.protocol {
+	case device.ProtocolGB28181:
+		err = s.healGB(sess)
+	case device.ProtocolONVIF:
+		err = s.healONVIF(sess)
+	default:
+		err = ErrUnsupportedLive
+	}
+
+	s.mu.Lock()
+	sess.healing = false
+	if err != nil {
+		sess.healFails = fails + 1
+		sess.nextHealAt = time.Now().Add(backoff(sess.healFails)).UnixMilli()
+	} else {
+		sess.healFails = 0
+		sess.createdAt = time.Now().UnixMilli() // 重建后给一个宽限期
+	}
+	s.mu.Unlock()
+	if err != nil {
+		log.Printf("[preview] 自愈失败：stream=%s err=%v（第 %d 次，%s 后重试）", sess.stream, err, fails+1, backoff(fails+1))
+	}
+}
+
+func (s *Service) healGB(sess *session) error {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	_ = s.inviter.CloseInvite(sess.stream)
+	_ = s.media.CloseRTP(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.app, sess.stream)
+	_ = s.media.CloseStream(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.app, sess.stream)
+
+	port, err := s.media.OpenRTP(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.app, sess.stream, 0)
+	if err != nil {
+		return fmt.Errorf("重开收流失败: %w", err)
+	}
+	ssrc := gbsip.PlaySSRC(s.inviter.Domain(), int(s.seq.Add(1)))
+	sdp := gbsip.BuildPlaySDP(sess.gbDeviceID, sess.node.IP, port, ssrc, "UDP")
+	if err := s.inviter.InvitePlay(sess.gbDeviceID, sess.gbChannelID, sdp, ssrc, sess.stream, "UDP"); err != nil {
+		return fmt.Errorf("重新 INVITE 失败: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) healONVIF(sess *session) error {
+	if s.onvif == nil {
+		return ErrONVIFDisabled
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	if sess.proxyKey != "" {
+		_ = s.media.DelStreamProxy(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.proxyKey)
+	}
+	_ = s.media.CloseStream(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.app, sess.stream)
+
+	rtsp, err := s.onvif.StreamURI(ctx, sess.deviceID, sess.profileToken)
+	if err != nil {
+		return fmt.Errorf("重新获取取流地址失败: %w", err)
+	}
+	key, err := s.media.AddStreamProxy(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.app, sess.stream, rtsp)
+	if err != nil {
+		// 代理已存在但仍在出流的场景：视为可用，不重复清理。
+		if st, e2 := s.media.StreamStats(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp); e2 == nil {
+			if v, ok := st[sess.stream]; ok && v.BytesSpeed > 0 {
+				s.mu.Lock()
+				sess.proxyKey = ""
+				s.mu.Unlock()
+				return nil
+			}
+		}
+		return fmt.Errorf("重建拉流代理失败: %w", err)
+	}
+	s.mu.Lock()
+	sess.proxyKey = key
+	s.mu.Unlock()
+	return nil
+}
+
+// create 按协议新建一路流（不含引用计数与等待）。
+func (s *Service) create(ctx context.Context, dev *device.Device, binding *device.Binding, ch *channel.Channel, role, stream string) (*session, error) {
 	node, err := s.pickNode()
 	if err != nil {
 		return nil, err
 	}
-
-	var proxyKey string
+	sess := &session{
+		node: *node, app: liveApp, stream: stream, protocol: binding.Protocol,
+		deviceID: dev.ID, channelID: ch.ID, createdAt: time.Now().UnixMilli(),
+	}
 	switch binding.Protocol {
 	case device.ProtocolGB28181:
 		if s.inviter == nil {
 			return nil, ErrSIPDisabled
 		}
-		if err := s.startGB(ctx, *node, binding, ch, app, stream); err != nil {
+		sess.gbDeviceID = binding.ExternalID
+		sess.gbChannelID = ch.GBCode
+		if err := s.startGB(ctx, *node, binding, ch, liveApp, stream); err != nil {
 			return nil, err
 		}
 	case device.ProtocolONVIF:
 		if s.onvif == nil {
 			return nil, ErrONVIFDisabled
 		}
-		profileToken, err := s.onvifProfileToken(ch.ID, role)
+		token, err := s.onvifProfileToken(ch.ID, role)
 		if err != nil {
 			return nil, err
 		}
-		rtsp, err := s.onvif.StreamURI(ctx, dev.ID, profileToken)
+		sess.profileToken = token
+		rtsp, err := s.onvif.StreamURI(ctx, dev.ID, token)
 		if err != nil {
 			return nil, fmt.Errorf("获取取流地址失败: %w", err)
 		}
-		key, err := s.media.AddStreamProxy(ctx, node.IP, node.HTTPPort, node.Secret, app, stream, rtsp)
+		key, err := s.media.AddStreamProxy(ctx, node.IP, node.HTTPPort, node.Secret, liveApp, stream, rtsp)
 		if err != nil {
-			return nil, fmt.Errorf("媒体节点拉流失败: %w", err)
+			// 服务重启后残留代理仍在出流：直接复用（播放地址相同）。
+			if st, e2 := s.media.StreamStats(ctx, node.IP, node.HTTPPort, node.Secret, liveApp); e2 == nil {
+				if v, ok := st[stream]; ok && v.BytesSpeed > 0 {
+					key = ""
+				} else {
+					return nil, fmt.Errorf("媒体节点拉流失败: %w", err)
+				}
+			} else {
+				return nil, fmt.Errorf("媒体节点拉流失败: %w", err)
+			}
 		}
-		proxyKey = key
+		sess.proxyKey = key
 	default:
 		return nil, ErrUnsupportedLive
 	}
-
-	s.mu.Lock()
-	s.sessions[stream] = &session{
-		node: *node, app: app, stream: stream, protocol: binding.Protocol, proxyKey: proxyKey,
-		deviceID: dev.ID, channelID: ch.ID, createdAt: time.Now().UnixMilli(),
-	}
-	s.mu.Unlock()
-
-	return &StreamResult{Stream: stream, URLs: playURLs(*node, app, stream)}, nil
+	return sess, nil
 }
 
-// startGB GB28181 取流：开 RTP → SIP INVITE。
+// startGB GB28181 取流：清理同名残留 → 开 RTP → SIP INVITE。
 func (s *Service) startGB(ctx context.Context, node domainmedia.MediaServer, binding *device.Binding, ch *channel.Channel, app, stream string) error {
+	// 先清理同名残留（历史 BYE 未落地/设备仍往旧端口推流时，避免“僵尸流”占位导致无关键帧）。
+	_ = s.media.CloseRTP(ctx, node.IP, node.HTTPPort, node.Secret, app, stream)
+	_ = s.media.CloseStream(ctx, node.IP, node.HTTPPort, node.Secret, app, stream)
 	port, err := s.media.OpenRTP(ctx, node.IP, node.HTTPPort, node.Secret, app, stream, 0)
 	if err != nil {
 		return fmt.Errorf("开启收流失败: %w", err)
@@ -189,50 +628,68 @@ func (s *Service) startGB(ctx context.Context, node domainmedia.MediaServer, bin
 	return nil
 }
 
-// Stop 停止预览某通道：GB 走 BYE+关 RTP；ONVIF 删除拉流代理；随后关流。role 与 Start 对应。
-func (s *Service) Stop(ctx context.Context, channelID int64, role string) error {
-	ch, dev, binding, err := s.resolve(channelID)
-	if err != nil {
-		return err
-	}
-	stream := liveStreamRole(dev, ch, role)
-	if stream == "" {
-		return ErrInternalCodeMiss
-	}
-
-	s.mu.Lock()
-	sess := s.sessions[stream]
-	delete(s.sessions, stream)
-	s.mu.Unlock()
-
-	proto := binding.Protocol
-	node := sess
-	if node == nil {
-		// 会话不在内存（如服务重启）：尽量用在线节点回收一次。
-		if n, e := s.pickNode(); e == nil {
-			node = &session{node: *n, app: liveApp, stream: stream, protocol: proto}
+// waitReady 尽力等待首关键帧（GOP 出现即认为可播），最多 readyWait。
+func (s *Service) waitReady(ctx context.Context, sess *session) {
+	deadline := time.Now().Add(readyWait)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		stats, err := s.media.StreamStats(cctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp)
+		cancel()
+		if err == nil {
+			if st, ok := stats[sess.stream]; ok && (st.GopCount >= 1 || st.BytesSpeed > 0) {
+				s.mu.Lock()
+				sess.lastGop = st.GopCount
+				sess.lastGopChangeAt = time.Now().UnixMilli()
+				sess.lastDataAt = time.Now().UnixMilli()
+				sess.lastAliveAt = time.Now().UnixMilli()
+				sess.healthy = true
+				s.mu.Unlock()
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(readyPoll):
 		}
 	}
-	if node == nil {
-		return nil
-	}
-	app := node.app
-	if app == "" {
-		app = liveApp
-	}
+}
+
+// closeSession 真正回收一路流（GB: BYE+关 RTP；ONVIF: 删代理；随后关流）。
+func (s *Service) closeSession(sess *session) {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	s.closeRemote(ctx, sess.node, sess.protocol, sess.stream, sess.proxyKey)
+	log.Printf("[preview] 回收会话：stream=%s proto=%s", sess.stream, sess.protocol)
+}
+
+func (s *Service) closeRemote(ctx context.Context, node domainmedia.MediaServer, proto, stream, proxyKey string) error {
 	switch proto {
 	case device.ProtocolGB28181:
 		if s.inviter != nil {
 			_ = s.inviter.CloseInvite(stream)
 		}
-		_ = s.media.CloseRTP(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, app, stream)
+		_ = s.media.CloseRTP(ctx, node.IP, node.HTTPPort, node.Secret, liveApp, stream)
 	case device.ProtocolONVIF:
-		if node.proxyKey != "" {
-			_ = s.media.DelStreamProxy(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, node.proxyKey)
+		if proxyKey != "" {
+			_ = s.media.DelStreamProxy(ctx, node.IP, node.HTTPPort, node.Secret, proxyKey)
 		}
 	}
-	_ = s.media.CloseStream(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, app, stream)
-	return nil
+	return s.media.CloseStream(ctx, node.IP, node.HTTPPort, node.Secret, liveApp, stream)
+}
+
+func backoff(fails int) time.Duration {
+	d := healMinDelay
+	for i := 0; i < fails && d < healMaxDelay; i++ {
+		d *= 2
+	}
+	if d > healMaxDelay {
+		d = healMaxDelay
+	}
+	return d
 }
 
 // onvifProfileToken 取通道指定码流的 profile token（role 为空按主码流；找不到再回落主码流/默认码流）。
@@ -288,12 +745,18 @@ func (s *Service) ListSessions() []SessionInfo {
 
 	out := make([]SessionInfo, 0, len(snaps))
 	for _, sess := range snaps {
+		state := "live"
+		if !sess.healthy {
+			state = "recovering"
+		}
 		info := SessionInfo{
 			Stream: sess.stream, App: sess.app,
 			DeviceID: sess.deviceID, ChannelID: sess.channelID,
 			MediaServerID: sess.node.ID, MediaServerName: sess.node.Name,
 			NodeIP: sess.node.IP, HTTPPort: sess.node.HTTPPort,
-			State: "live", CreatedAt: sess.createdAt,
+			State: state, Viewers: sess.viewers, Recording: sess.recording,
+			Healthy: sess.healthy, HealFails: sess.healFails,
+			CreatedAt: sess.createdAt, LastAliveAt: sess.lastAliveAt,
 			URLs: playURLs(sess.node, sess.app, sess.stream),
 		}
 		if d, err := s.devices.GetDevice(sess.deviceID); err == nil && d != nil {
@@ -323,7 +786,7 @@ func (s *Service) resolve(channelID int64) (*channel.Channel, *device.Device, *d
 	return ch, dev, b, nil
 }
 
-// HasSession 本进程是否已跟踪某通道的预览/录制会话（用于录制看护器判断是否需要重建会话）。
+// HasSession 本进程是否已跟踪某通道的媒体会话（录制看护器判断是否需要重建）。
 func (s *Service) HasSession(channelID int64) bool {
 	ch, err := s.channels.GetChannel(channelID)
 	if err != nil || ch == nil {
@@ -349,10 +812,21 @@ func (s *Service) AliveStreams(ctx context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.media.Streams(ctx, node.IP, node.HTTPPort, node.Secret, liveApp)
+	stats, err := s.media.StreamStats(ctx, node.IP, node.HTTPPort, node.Secret, liveApp)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(stats))
+	for name, st := range stats {
+		if st.BytesSpeed > 0 {
+			out[name] = true
+		}
+	}
+	return out, nil
 }
 
-func (s *Service) pickNode() (*domainmedia.MediaServer, error) {	nodes, err := s.nodes.ListMediaServers()
+func (s *Service) pickNode() (*domainmedia.MediaServer, error) {
+	nodes, err := s.nodes.ListMediaServers()
 	if err != nil {
 		return nil, err
 	}

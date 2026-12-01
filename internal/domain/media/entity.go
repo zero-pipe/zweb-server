@@ -53,6 +53,18 @@ type StorageNode struct {
 	UpdateTime  string `json:"updateTime"`
 }
 
+// StreamStat ZMS 上某一路流的运行态（看护器健康判定用）。
+// BytesSpeed 为最近秒级码率；GopCount 为已产出的 GOP 数（增长即代表有新关键帧/I 帧）。
+type StreamStat struct {
+	Stream     string  `json:"stream"`
+	BytesSpeed int64   `json:"bytesSpeed"`
+	TotalBytes int64   `json:"totalBytes"`
+	GopCount   int64   `json:"gopCount"`
+	VideoFps   float64 `json:"videoFps"`
+	Readers    int     `json:"totalReaderCount"`
+	AliveSec   int64   `json:"aliveSecond"`
+}
+
 // Repository 节点仓储。
 type Repository interface {
 	UpsertMediaServer(m *MediaServer) (*MediaServer, error)

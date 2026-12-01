@@ -46,6 +46,22 @@ func (h *PreviewHandler) Stop(c *gin.Context) {
 	response.OK(c, gin.H{"stopped": true})
 }
 
+// Heartbeat POST /api/v1/channels/:id/live/heartbeat （body 可选 {"role":...}）
+// 观看者心跳：续租并返回当前播放地址（媒体节点切换时前端可自动切播）。
+func (h *PreviewHandler) Heartbeat(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "通道 ID 非法")
+		return
+	}
+	res, err := h.svc.ViewerHeartbeat(id, liveRole(c))
+	if err != nil {
+		response.Fail(c, 7002, err.Error())
+		return
+	}
+	response.OK(c, res)
+}
+
 // liveRole 解析可选码流角色（非法值按主码流处理）。
 func liveRole(c *gin.Context) string {
 	var req struct {

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	domainmedia "zweb-server/internal/domain/media"
 )
 
 // ZMSClient 调用 ZMS 的 `/index/api/*` 控制平面。
@@ -125,8 +127,8 @@ func (c *ZMSClient) DelStreamProxy(ctx context.Context, ip string, httpPort int,
 	return err
 }
 
-// Streams 返回某 app 下当前**有数据在流**（bytesSpeed>0）的流名集合。
-func (c *ZMSClient) Streams(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]bool, error) {
+// StreamStats 返回某 app 下各流的运行态（码率/GOP/帧率等），看护器据此判存活与关键帧。
+func (c *ZMSClient) StreamStats(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]domainmedia.StreamStat, error) {
 	q := url.Values{}
 	if app != "" {
 		q.Set("app", app)
@@ -135,22 +137,13 @@ func (c *ZMSClient) Streams(ctx context.Context, ip string, httpPort int, secret
 	if err != nil {
 		return nil, err
 	}
-	var items []struct {
-		App        string `json:"app"`
-		Stream     string `json:"stream"`
-		BytesSpeed int64  `json:"bytesSpeed"`
-	}
+	var items []domainmedia.StreamStat
 	if len(r.Data) > 0 {
 		_ = json.Unmarshal(r.Data, &items)
 	}
-	out := make(map[string]bool, len(items))
+	out := make(map[string]domainmedia.StreamStat, len(items))
 	for _, it := range items {
-		if app != "" && it.App != app {
-			continue
-		}
-		if it.BytesSpeed > 0 {
-			out[it.Stream] = true
-		}
+		out[it.Stream] = it
 	}
 	return out, nil
 }

@@ -72,6 +72,7 @@ func NewRouter(
 				channels.GET("/:id", channelHandler.Get)
 				channels.PUT("/:id", channelHandler.Update)
 				channels.POST("/:id/live/start", previewHandler.Start)
+				channels.POST("/:id/live/heartbeat", previewHandler.Heartbeat)
 				channels.POST("/:id/live/stop", previewHandler.Stop)
 			}
 			api.GET("/media-sessions", previewHandler.ListSessions)

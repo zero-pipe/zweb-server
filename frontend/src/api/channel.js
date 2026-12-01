@@ -20,3 +20,8 @@ export function startLive(id, data) {
 export function stopLive(id, data) {
   return request.post(`/channels/${id}/live/stop`, data || {})
 }
+
+// 观看者心跳（续租 + 取当前播放地址；媒体节点切换时前端据此自动切播）
+export function heartbeatLive(id, data) {
+  return request.post(`/channels/${id}/live/heartbeat`, data || {})
+}

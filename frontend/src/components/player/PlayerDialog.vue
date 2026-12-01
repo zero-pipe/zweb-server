@@ -42,7 +42,7 @@
 
 <script>
 import Jessibuca from './Jessibuca.vue'
-import { startLive, stopLive } from '@/api/channel'
+import { startLive, stopLive, heartbeatLive } from '@/api/channel'
 
 function pad(n) { return String(n).padStart(2, '0') }
 function localClock() {
@@ -68,7 +68,8 @@ export default {
       streamUrl: '',
       playing: false,
       clock: localClock(),
-      clockTimer: null
+      clockTimer: null,
+      hbTimer: null
     }
   },
   computed: {
@@ -98,6 +99,7 @@ export default {
   },
   beforeDestroy() {
     this.stopClock()
+    this.stopHeartbeat()
   },
   methods: {
     startClock() {
@@ -110,6 +112,33 @@ export default {
         clearInterval(this.clockTimer)
         this.clockTimer = null
       }
+    },
+    // 观看者心跳：20s 一次续租；返回的最新地址变化（媒体节点切换）则自动切播；
+    // 会话丢失（如服务重启）时重新 start 重建。
+    startHeartbeat() {
+      this.stopHeartbeat()
+      this.hbTimer = setInterval(() => this.heartbeat(), 20000)
+    },
+    stopHeartbeat() {
+      if (this.hbTimer) {
+        clearInterval(this.hbTimer)
+        this.hbTimer = null
+      }
+    },
+    heartbeat() {
+      if (this.isVod || !this.visible || !this.channel || !this.channel.id) return
+      heartbeatLive(this.channel.id, { role: this.channel.role || '' })
+        .then((res) => {
+          const url = res && res.urls && res.urls.flv
+          if (url && url !== this.streamUrl) {
+            this.streamUrl = url
+            this.loading = true
+          }
+        })
+        .catch(() => {
+          // 会话已不在（服务重启/被回收）：重新取流。
+          if (this.visible && !this.isVod) this.start()
+        })
     },
     start() {
       // 点播模式：直接播放给定地址。
@@ -132,6 +161,7 @@ export default {
           if (!url) throw new Error('上游未返回播放地址')
           this.streamUrl = url
           this.loading = false
+          this.startHeartbeat()
         })
         .catch((e) => {
           this.loading = false
@@ -143,6 +173,7 @@ export default {
       if (playing) this.loading = false
     },
     onClosed() {
+      this.stopHeartbeat()
       if (!this.isVod && this.channel && this.channel.id) {
         stopLive(this.channel.id, { role: this.channel.role || '' }).catch(() => {})
       }

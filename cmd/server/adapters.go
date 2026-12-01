@@ -39,15 +39,11 @@ type previewLiveAdapter struct {
 }
 
 func (a previewLiveAdapter) EnsureLive(ctx context.Context, channelID int64) (string, error) {
-	res, err := a.svc.Start(ctx, channelID, "")
-	if err != nil {
-		return "", err
-	}
-	return res.URLs["rtsp"], nil
+	return a.svc.EnsureRecording(ctx, channelID)
 }
 
 func (a previewLiveAdapter) StopLive(ctx context.Context, channelID int64) error {
-	return a.svc.Stop(ctx, channelID, "")
+	return a.svc.ReleaseRecording(ctx, channelID)
 }
 
 func (a previewLiveAdapter) AliveStreams(ctx context.Context) (map[string]bool, error) {

@@ -344,10 +344,9 @@ func (s *Service) Reconcile(ctx context.Context) {
 			continue
 		}
 		for _, c := range chs {
-			// 1) 源流不存活，或本进程未跟踪该会话（重启后残留流）：清缓存并强制重新 INVITE，
-			//    恢复单一受控流并让「媒体会话」重新可见。
+			// 1) 源流不存活，或本进程未跟踪该会话（重启后）：交给预览看护器/EnsureLive 重建，
+			//    不再 Stop→Start 主动“掐流”（会连带打断正在观看的预览，且与看护器互相抢流）。
 			if !alive[c.ChannelKey] || !s.live.HasSession(c.ChannelID) {
-				_ = s.live.StopLive(ctx, c.ChannelID)
 				if _, e := s.live.EnsureLive(ctx, c.ChannelID); e != nil {
 					s.setState(c.ChannelKey, c.RecState, domainrecord.RecStateError)
 					continue

@@ -161,6 +161,8 @@ func main() {
 		previewInviter = sipMgr
 	}
 	previewSvc := previewapp.NewService(channelRepo, deviceRepo, mediaRepo, previewInviter, mediaClient, onvifPreviewAdapter{svc: onvifSvc})
+	// 预览看护器：周期巡检媒体流存活/关键帧，自愈断流并回收无人引用的会话。
+	go previewSvc.Supervise(context.Background())
 
 	// 录制：设备维度连续录制（复用预览取流 → ZCS 拉流落 PS）；看护器周期对齐任务与状态。
 	recordSvc := recordapp.NewService(recordRepo, deviceRepo, channelRepo, mediaRepo,
