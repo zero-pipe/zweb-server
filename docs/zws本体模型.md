@@ -725,7 +725,7 @@ erDiagram
 
 - **播放器模块** `frontend/src/components/player/`（全局单例插件）
   - 入口：`this.$player.open({ id, name, role })` 播放通道实时流；`this.$player.openUrl(url, title)` 播放直链（云端录像等点播）；`this.$player.close()`。
-  - 结构：`index.js` 用 `Vue.observable` 维护唯一播放状态并注册为插件（`main.js` 中 `Vue.use`）；`PlayerHost.vue` 只挂一次（`layout/components/AppMain.vue`），负责把状态绑定到 `PlayerDialog`；`PlayerDialog.vue` 是唯一弹窗；`Jessibuca.vue` 是唯一播放引擎。
+  - 结构：`index.js` 用 `Vue.observable` 维护唯一播放状态并注册为插件（`main.js` 中 `Vue.use`）；`PlayerHost.vue` 只挂一次（`layout/components/AppMain.vue`），负责把状态绑定到 `PlayerDialog`；`PlayerDialog.vue` 是唯一弹窗；`Jessibuca.vue` 是唯一播放引擎。实时预览默认 **WS-FLV（wasm 解码）**，HTTP-FLV 作兜底（`?liveproto=flv` 可切换）；点播/回放（云端录像）仍 HTTP-FLV。
   - 页面**不得**再自带 `PlayerDialog`/播放状态（历史上各页各持一份，切换页面会丢弹窗、关不干净流）。
   - 弹窗已打开时可换通道（全局模块覆盖同一弹窗）：先 `live/stop` 旧通道，再起新流；换地址/换实例必须重建播放引擎（同一引擎直接 `play(newUrl)` 会留下“有数据无解码”的假死 MSE）。
   - **加载态必须浅色**：与整体浅色界面一致（品牌色旋转环 + 呼吸条，**只放动画、不放任何文字**），**出首帧前一直保持加载态**；首帧渲染后加载态淡出、舞台才切深色（`.is-live`），视频层在首帧前隐藏，杜绝“加载动画 → 黑帧 → 画面”的闪烁。25s 未出画转错误卡片（可重试），不得无限转圈，也不得在地址拿到就把加载态收掉。
@@ -1036,8 +1036,8 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 #### 弹窗播放器（web，纯播放）与 /mediaSession 媒体会话
 
-> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。播放器为**全局单例模块**（见 §3.7）：页面统一 `this.$player.open({id,name,role})` 调起（点播直链用 `openUrl`），全站只有一个 `PlayerDialog` 实例。引擎 **Jessibuca**（HTTP-FLV 走 MSE；WS-FLV 走 wasm），沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
-> 取流链路：`POST /api/v1/channels/:id/live/start` → 选在线媒体节点→`rtp/open`→SIP INVITE→返回 `urls`（`flv/hls/rtsp/whep/ws`）。URL 规则：`http://<节点IP>:<httpPort>/live/<设备内码>_<通道内码>.flv`。关闭弹窗 → `POST /api/v1/channels/:id/live/stop`（BYE + 关 RTP + 关流）。
+> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。播放器为**全局单例模块**（见 §3.7）：页面统一 `this.$player.open({id,name,role})` 调起（点播直链用 `openUrl`），全站只有一个 `PlayerDialog` 实例。引擎 **Jessibuca**：**实时预览默认走 WS-FLV（wasm 解码，绕开 MSE 缓冲/僵尸问题，换地址直接重建）**，HTTP-FLV 作兜底（地址栏 `?liveproto=flv` 可临时 A/B）；点播/回放（云端录像 ZCS）仍走 HTTP-FLV。沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
+> 取流链路：`POST /api/v1/channels/:id/live/start` → 选在线媒体节点→`rtp/open`→SIP INVITE→返回 `urls`（`flv/hls/rtsp/whep/ws`）；实时预览取 `ws`（`ws://<节点IP>:<httpPort>/live/<设备内码>_<通道内码>.flv`），缺省回退 `flv`。关闭弹窗 → `POST /api/v1/channels/:id/live/stop`（BYE + 关 RTP + 关流）。
 > 依赖：在线媒体节点（ZMS）、GB28181 设备在线、`gb_sip_config` 已配置。
 
 - 组件：`index.js`（`$player` 插件 + 状态）+ `PlayerHost.vue`（挂在 AppMain）+ `PlayerDialog.vue`（唯一弹窗）+ `Jessibuca.vue`（唯一引擎）。页面不得自带弹窗/播放状态。

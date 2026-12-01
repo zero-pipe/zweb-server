@@ -65,9 +65,17 @@ export default {
     if (this.videoUrl) {
       this.$nextTick(() => { if (this.videoUrl) this.play(this.videoUrl) })
     }
+    // 容器尺寸变化（弹窗打开动画、宽高比布局、全屏切换、窗口缩放）时同步重算画布尺寸，
+    // 解决 wasm(WS-FLV) 画布在布局稳定前计算导致画面缩在角落的问题。
+    if (typeof ResizeObserver !== 'undefined' && this.$refs.container) {
+      this._ro = new ResizeObserver(() => this.scheduleResize())
+      this._ro.observe(this.$refs.container)
+    }
   },
   beforeDestroy() {
     this._isDestroyed = true
+    if (this._ro) { this._ro.disconnect(); this._ro = null }
+    if (this._roTimer) { clearTimeout(this._roTimer); this._roTimer = null }
     clearTimeout(this._sizeWaitTimer)
     this._sizeWaitTimer = null
     this._pendingPlayUrl = null
@@ -152,6 +160,9 @@ export default {
         this.playing = true
         this.loaded = true
         this.$emit('playStatusChange', true)
+        // wasm(WS-FLV) 路径把画面画进 canvas，需按容器实际尺寸重算一次；
+        // 弹窗刚打开时容器可能还没布局好，首帧出画时补 resize，避免画面缩在左上角。
+        try { player.resize() } catch (e) { /* ignore */ }
       })
       player.on('fullscreen', (msg) => { this.fullscreen = msg })
       player.on('performance', (p) => {
@@ -385,6 +396,15 @@ export default {
     },
     resize() {
       if (jessibucaPlayer[this._uid]) jessibucaPlayer[this._uid].resize()
+    },
+    // 容器尺寸变化后节流重算（合并短时间内的多次触发）。
+    scheduleResize() {
+      if (this._roTimer) return
+      this._roTimer = setTimeout(() => {
+        this._roTimer = null
+        if (this._isDestroyed) return
+        this.resize()
+      }, 60)
     }
   }
 }

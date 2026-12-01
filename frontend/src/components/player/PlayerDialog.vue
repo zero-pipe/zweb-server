@@ -57,6 +57,19 @@ function localClock() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
+// 实时预览取流协议：优先 WS-FLV（wasm 解码，绕开 MSE 缓冲病，换地址不再僵尸），
+// HTTP-FLV 作兜底。可用地址栏 ?liveproto=flv 临时 A/B 对比（默认 ws）。
+// 点播/回放（云端录像，ZCS）仍走 HTTP-FLV，不在此处。
+const LIVE_PROTOCOL = 'ws'
+function pickLiveUrl(urls) {
+  if (!urls) return ''
+  let forced = ''
+  try { forced = new URLSearchParams(window.location.search).get('liveproto') || '' } catch (e) { /* ignore */ }
+  const proto = (forced === 'flv' || forced === 'ws') ? forced : LIVE_PROTOCOL
+  if (proto === 'flv') return urls.flv || urls.ws || ''
+  return urls.ws || urls.flv || ''
+}
+
 export default {
   name: 'PlayerDialog',
   components: { Jessibuca },
@@ -175,7 +188,7 @@ export default {
       if (this.isVod || !this.visible || !this.channel || !this.channel.id) return
       heartbeatLive(this.channel.id, { role: this.channel.role || '' })
         .then((res) => {
-          const url = res && res.urls && res.urls.flv
+          const url = pickLiveUrl(res && res.urls)
           if (url && url !== this.streamUrl) {
             this.streamUrl = url
             this.loading = true
@@ -217,7 +230,7 @@ export default {
       this.armStartTimeout()
       startLive(this.channel.id, { role: this.channel.role || '' })
         .then((res) => {
-          const url = res && res.urls && res.urls.flv
+          const url = pickLiveUrl(res && res.urls)
           if (!url) throw new Error('上游未返回播放地址')
           this.streamUrl = url
           // 保持加载态直到首帧出画（onPlayStatus），避免"地址已拿到但还没画面"的空白期。
