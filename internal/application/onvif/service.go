@@ -844,19 +844,19 @@ func mapTopicType(topic string) string {
 	t := strings.ToLower(topic)
 	switch {
 	case strings.Contains(t, "loiter"):
-		return "loitering"
+		return event.TypeLoitering
 	case strings.Contains(t, "line") && strings.Contains(t, "cross"):
-		return "line_crossing"
+		return event.TypeLineCrossing
 	case strings.Contains(t, "fielddetector") || strings.Contains(t, "intrusion"):
-		return "intrusion"
+		return event.TypeIntrusion
 	case strings.Contains(t, "motion"):
-		return "motion"
+		return event.TypeMotion
 	case strings.Contains(t, "tamper"):
-		return "tamper"
+		return event.TypeTamper
 	case strings.Contains(t, "videoloss") || strings.Contains(t, "signalloss"):
-		return "video_loss"
+		return event.TypeVideoLoss
 	case strings.Contains(t, "audio"):
-		return "audio_abnormal"
+		return event.TypeAudioAbnormal
 	}
 	return ""
 }
@@ -880,17 +880,18 @@ func isActiveState(data map[string]string) bool {
 
 func severityOf(etype string) string {
 	switch etype {
-	case "motion", "audio_abnormal":
-		return "warning"
-	case "video_loss", "tamper", "line_crossing", "intrusion", "loitering":
-		return "major"
+	case event.TypeMotion, event.TypeAudioAbnormal:
+		return event.SeverityWarning
+	case event.TypeVideoLoss, event.TypeTamper, event.TypeLineCrossing, event.TypeIntrusion, event.TypeLoitering:
+		return event.SeverityMajor
 	}
-	return "warning"
+	return event.SeverityWarning
 }
 
 func alarmEligible(etype string) bool {
 	switch etype {
-	case "motion", "line_crossing", "intrusion", "loitering", "video_loss", "tamper", "audio_abnormal":
+	case event.TypeMotion, event.TypeLineCrossing, event.TypeIntrusion, event.TypeLoitering,
+		event.TypeVideoLoss, event.TypeTamper, event.TypeAudioAbnormal:
 		return true
 	}
 	return false

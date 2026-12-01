@@ -10,6 +10,9 @@ import (
 	"zweb-server/internal/interfaces/http/response"
 )
 
+// HookEventRecordPS ZCS 录像封口回调事件名（/index/hook/:event 分派用）。
+const HookEventRecordPS = "on_record_ps"
+
 // RecordHandler 录制与云端录像接口（设备维度连续录制 + 云端录像回放）。
 type RecordHandler struct {
 	svc *recordapp.Service

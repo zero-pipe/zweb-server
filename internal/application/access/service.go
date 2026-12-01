@@ -647,28 +647,28 @@ func parseGBTime(v string, fallback int64) int64 {
 func mapAlarmType(t int) string {
 	switch t {
 	case 1:
-		return "motion"
+		return event.TypeMotion
 	case 5:
-		return "video_loss"
+		return event.TypeVideoLoss
 	case 6:
-		return "tamper"
+		return event.TypeTamper
 	default:
-		return "alarm"
+		return event.TypeGenericAlarm
 	}
 }
 
 func mapPriority(p string) string {
 	switch strings.TrimSpace(p) {
 	case "1":
-		return "critical"
+		return event.SeverityCritical
 	case "2":
-		return "major"
+		return event.SeverityMajor
 	case "3":
-		return "warning"
+		return event.SeverityWarning
 	case "4":
-		return "info"
+		return event.SeverityInfo
 	default:
-		return "major"
+		return event.SeverityMajor
 	}
 }
 

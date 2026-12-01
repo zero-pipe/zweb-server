@@ -37,7 +37,7 @@ func NewRouter(
 	// 节点自注册/心跳 hook（ZMS/ZCS 回调，plain HTTP，无鉴权）。
 	// on_record_ps 为 ZCS 录像封口回调，分派给录制处理器登记云端录像片段。
 	r.POST("/index/hook/:event", func(c *gin.Context) {
-		if c.Param("event") == "on_record_ps" {
+		if c.Param("event") == handler.HookEventRecordPS {
 			recordHandler.HookRecordPS(c)
 			return
 		}

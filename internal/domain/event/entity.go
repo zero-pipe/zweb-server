@@ -36,6 +36,27 @@ const (
 	SourceONVIF   = "onvif"
 )
 
+// 事件类型码（与 zws_event_type.code 种子一致；未注册值允许存在，写入时统一用常量）。
+const (
+	TypeMotion        = "motion"
+	TypeLineCrossing  = "line_crossing"
+	TypeIntrusion     = "intrusion"
+	TypeLoitering     = "loitering"
+	TypeVideoLoss     = "video_loss"
+	TypeTamper        = "tamper"
+	TypeAudioAbnormal = "audio_abnormal"
+	// TypeGenericAlarm GB 未识别报警类型的兜底码（未注册事件类型，ER §2.9 允许）。
+	TypeGenericAlarm = "alarm"
+)
+
+// 严重级别（与 zws_event_type.severity 一致）。
+const (
+	SeverityCritical = "critical"
+	SeverityMajor    = "major"
+	SeverityWarning  = "warning"
+	SeverityInfo     = "info"
+)
+
 // Type 事件类型。
 type Type struct {
 	Code          string `json:"code"`
