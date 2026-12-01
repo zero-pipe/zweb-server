@@ -165,13 +165,16 @@ func (s *Service) ListDevices(_ context.Context) ([]*DeviceRecordView, error) {
 }
 
 // DeviceChannels 某设备的通道录像状态（展开行用）。
+// 已开启录制：以录制计划通道为准（含流标识与录像状态）；
+// 未开启：回退为该设备的视频通道（录像状态=未录制，流标识与开启后一致），
+// 与页面契约「展开行列出该设备各视频通道」一致——任何协议（GB/ONVIF）同步出通道即可见。
 func (s *Service) DeviceChannels(_ context.Context, deviceID int64) ([]*ChannelRecordView, error) {
 	plan, err := s.plans.GetPlanByDevice(deviceID)
 	if err != nil {
 		return nil, err
 	}
 	if plan == nil {
-		return []*ChannelRecordView{}, nil
+		return s.deviceVideoChannels(deviceID)
 	}
 	chs, err := s.plans.ListPlanChannels(plan.ID)
 	if err != nil {
@@ -187,6 +190,32 @@ func (s *Service) DeviceChannels(_ context.Context, deviceID int64) ([]*ChannelR
 		out = append(out, &ChannelRecordView{
 			ChannelID: c.ChannelID, ChannelName: name, ChannelKey: c.ChannelKey,
 			Online: online, RecState: c.RecState,
+		})
+	}
+	return out, nil
+}
+
+// deviceVideoChannels 未开启录制时展开行展示设备全部视频通道（录像状态=未录制）。
+func (s *Service) deviceVideoChannels(deviceID int64) ([]*ChannelRecordView, error) {
+	dev, err := s.devices.GetDevice(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if dev == nil {
+		return nil, ErrDeviceNotFound
+	}
+	chs, _, err := s.channels.ListChannels(deviceID, 1, 10000, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*ChannelRecordView, 0, len(chs))
+	for _, ch := range chs {
+		if ch.Kind != channel.KindVideoSensor {
+			continue
+		}
+		out = append(out, &ChannelRecordView{
+			ChannelID: ch.ID, ChannelName: ch.Name, ChannelKey: liveStream(dev, ch),
+			Online: ch.Online, RecState: domainrecord.RecStateIdle,
 		})
 	}
 	return out, nil

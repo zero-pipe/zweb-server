@@ -27,7 +27,7 @@
           <template v-slot:default="{ row }">
             <div class="expand-box">
               <div v-if="!row._channels" class="muted">加载中…</div>
-              <div v-else-if="!row._channels.length" class="muted">该设备暂无视频通道（录制后自动纳入）</div>
+              <div v-else-if="!row._channels.length" class="muted">该设备暂无视频通道</div>
               <el-table v-else :data="row._channels" size="mini" border style="width: 100%">
                 <el-table-column prop="channelName" label="通道" min-width="200" show-overflow-tooltip />
                 <el-table-column prop="channelKey" label="流标识" min-width="240" show-overflow-tooltip />
