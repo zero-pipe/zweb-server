@@ -8,7 +8,6 @@
     :close-on-click-modal="false"
     :destroy-on-close="true"
     @update:visible="$emit('update:visible', $event)"
-    @closed="onClosed"
   >
     <div slot="title" class="zpd-header">
       <span class="zpd-live" :class="{ 'is-idle': !playing }">
@@ -99,6 +98,10 @@ export default {
         this.start()
       } else {
         this.stopClock()
+        // 关闭时立刻回收直播会话并复位状态。不再依赖 el-dialog 的 @closed：
+        // 关→开 频繁切换时关闭动画会被打断，@closed 不会触发，会导致旧的 live/stop
+        // 漏发、旧 streamUrl/firstFrame 残留到下一次打开（起流失败/转圈的主因之一）。
+        this.teardown()
       }
     },
     // 播放器作为全局模块后，允许在弹窗已打开时切换通道（如从地图换设备）。
@@ -109,7 +112,9 @@ export default {
         const active = this.loading || this.playing || !!this.streamUrl
         if (!active) return
         const nid = next && next.id
-        if (!nid || !prev || nid === prev.id) return
+        if (!nid || !prev) return
+        // visible watcher（同一 tick 先执行）已经为当前通道起过流：非“弹窗内切换”，不重复起流。
+        if (nid === this._startedChannelId) return
         if (prev.id) stopLive(prev.id, { role: prev.role || '' }).catch(() => {})
         this.start()
       },
@@ -130,11 +135,17 @@ export default {
       }
     }
   },
+  created() {
+    // 非响应式的生命周期跟踪：当前已起流的通道 id、是否持有活动 live 会话。
+    this._startedChannelId = null
+    this._liveActive = false
+  },
   beforeDestroy() {
     this.stopClock()
     this.stopHeartbeat()
     this.clearStartTimeout()
     this.clearFirstFrameTimer()
+    this.teardown()
   },
   methods: {
     startClock() {
@@ -194,6 +205,8 @@ export default {
         return
       }
       if (!this.channel || !this.channel.id) return
+      this._startedChannelId = this.channel.id
+      this._liveActive = true
       this.error = ''
       this.streamUrl = ''
       this.loading = true
@@ -211,6 +224,7 @@ export default {
           this.startHeartbeat()
         })
         .catch((e) => {
+          this._liveActive = false
           this.clearStartTimeout()
           this.awaitingFirstFrame = false
           this.loading = false
@@ -271,17 +285,21 @@ export default {
         this.loading = false
       }
     },
-    onClosed() {
+    // 关闭/销毁时统一回收：发 live/stop 释放观看者引用（幂等，仅当持有时），复位状态。
+    teardown() {
       this.clearStartTimeout()
       this.clearFirstFrameTimer()
       this.awaitingFirstFrame = false
       this.firstFrame = false
       this.stopHeartbeat()
-      if (!this.isVod && this.channel && this.channel.id) {
+      if (!this.isVod && this._liveActive && this.channel && this.channel.id) {
         stopLive(this.channel.id, { role: this.channel.role || '' }).catch(() => {})
       }
+      this._liveActive = false
+      this._startedChannelId = null
       this.streamUrl = ''
       this.playing = false
+      this.loading = false
     }
   }
 }

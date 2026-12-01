@@ -158,10 +158,29 @@ type Service struct {
 	createMu sync.Mutex // 串行化“新建会话”，避免并发双击建出两路
 	mu       sync.Mutex
 	sessions map[string]*session
+	// streamLocks 按流名串行化“远程起流/回收/自愈”，避免快速 关→开 时旧的异步回收
+	// 把刚建好的新流（同名 RTP/代理）拆掉。锁本身按流名惰性创建，互不阻塞。
+	streamLocks map[string]*sync.Mutex
 }
 
 func NewService(channels channel.Repository, devices device.Repository, nodes domainmedia.Repository, inviter Inviter, media MediaClient, onvif ONVIFStreamer) *Service {
-	return &Service{channels: channels, devices: devices, nodes: nodes, inviter: inviter, media: media, onvif: onvif, sessions: make(map[string]*session)}
+	return &Service{
+		channels: channels, devices: devices, nodes: nodes, inviter: inviter, media: media, onvif: onvif,
+		sessions:    make(map[string]*session),
+		streamLocks: make(map[string]*sync.Mutex),
+	}
+}
+
+// streamLock 取（或惰性创建）某路流的串行锁，用于把同名流的远程起流/回收/自愈互斥。
+func (s *Service) streamLock(stream string) *sync.Mutex {
+	s.mu.Lock()
+	l := s.streamLocks[stream]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.streamLocks[stream] = l
+	}
+	s.mu.Unlock()
+	return l
 }
 
 // Start 开始预览某通道（观看者引用），按协议取流：GB 走 SIP INVITE，ONVIF 走媒体节点 RTSP 拉流代理。
@@ -195,6 +214,21 @@ func (s *Service) Start(ctx context.Context, channelID int64, role string) (*Str
 	defer s.createMu.Unlock()
 	s.mu.Lock()
 	if sess, ok := s.sessions[stream]; ok {
+		sess.viewers++
+		sess.lastViewerAt = time.Now().UnixMilli()
+		urls := playURLs(sess.node, sess.app, sess.stream)
+		s.mu.Unlock()
+		return &StreamResult{Stream: stream, URLs: urls}, nil
+	}
+	s.mu.Unlock()
+
+	// 起流与“发布到 sessions”必须与回收互斥：否则旧的异步回收可能在建流后被 publish 前
+	// 抢到锁，把刚建好的流拆掉（快速关→开 的核心竞态）。
+	l := s.streamLock(stream)
+	l.Lock()
+	defer l.Unlock()
+	s.mu.Lock()
+	if sess, ok := s.sessions[stream]; ok { // 等锁期间可能已被同流其它请求建好
 		sess.viewers++
 		sess.lastViewerAt = time.Now().UnixMilli()
 		urls := playURLs(sess.node, sess.app, sess.stream)
@@ -259,9 +293,18 @@ func (s *Service) Stop(ctx context.Context, channelID int64, role string) error 
 		return nil
 	}
 	// 会话不在内存（如服务重启）：尽量用在线节点回收一次，清理可能的残留流。
+	// 但若此刻同名流已被新一次 start 建好（快速关→开），不能把新流拆掉。
 	proto := binding.Protocol
 	if n, e := s.pickNode(); e == nil {
-		_ = s.closeRemote(ctx, *n, proto, stream, "")
+		l := s.streamLock(stream)
+		l.Lock()
+		s.mu.Lock()
+		_, exists := s.sessions[stream]
+		s.mu.Unlock()
+		if !exists {
+			_ = s.closeRemote(ctx, *n, proto, stream, "")
+		}
+		l.Unlock()
 	}
 	return nil
 }
@@ -294,6 +337,18 @@ func (s *Service) EnsureRecording(ctx context.Context, channelID int64) (string,
 	defer s.createMu.Unlock()
 	s.mu.Lock()
 	if sess, ok := s.sessions[stream]; ok {
+		sess.recording = true
+		rtsp := playURLs(sess.node, sess.app, sess.stream)["rtsp"]
+		s.mu.Unlock()
+		return rtsp, nil
+	}
+	s.mu.Unlock()
+
+	l := s.streamLock(stream)
+	l.Lock()
+	defer l.Unlock()
+	s.mu.Lock()
+	if sess, ok := s.sessions[stream]; ok { // 等锁期间可能已被建好
 		sess.recording = true
 		rtsp := playURLs(sess.node, sess.app, sess.stream)["rtsp"]
 		s.mu.Unlock()
@@ -479,6 +534,17 @@ func (s *Service) heal(sess *session) {
 	fails := sess.healFails
 	s.mu.Unlock()
 
+	// 与回收互斥：等锁期间该会话若已被回收（关→开 快速切换），不再重建，直接退出。
+	l := s.streamLock(sess.stream)
+	l.Lock()
+	defer l.Unlock()
+	s.mu.Lock()
+	stillMine := s.sessions[sess.stream] == sess
+	s.mu.Unlock()
+	if !stillMine {
+		return
+	}
+
 	var err error
 	switch sess.protocol {
 	case device.ProtocolGB28181:
@@ -660,6 +726,18 @@ func (s *Service) waitReady(ctx context.Context, sess *session) {
 
 // closeSession 真正回收一路流（GB: BYE+关 RTP；ONVIF: 删代理；随后关流）。
 func (s *Service) closeSession(sess *session) {
+	// 与起流/自愈互斥（同名流）。等锁期间若同名流已被新会话接管（快速 关→开），
+	// 绝不能拆：新会话的 startGB/AddStreamProxy 已清理过残留，本次回收直接跳过。
+	l := s.streamLock(sess.stream)
+	l.Lock()
+	defer l.Unlock()
+	s.mu.Lock()
+	cur, exists := s.sessions[sess.stream]
+	s.mu.Unlock()
+	if exists && cur != sess {
+		log.Printf("[preview] 跳过回收：stream=%s 已被新会话接管", sess.stream)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	s.closeRemote(ctx, sess.node, sess.protocol, sess.stream, sess.proxyKey)
