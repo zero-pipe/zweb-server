@@ -33,18 +33,6 @@
             <el-input v-model="row.name" size="mini" maxlength="64" />
           </template>
         </el-table-column>
-        <el-table-column v-if="device.protocol === 'onvif'" label="码流" width="180">
-          <template v-slot:default="{ row }">
-            <el-select
-              v-model="row.streamRole"
-              size="mini"
-              :placeholder="row.streamOptions.length ? '选择码流' : '未同步'"
-              :disabled="!row.streamOptions.length"
-            >
-              <el-option v-for="o in row.streamOptions" :key="o.value" :label="o.label" :value="o.value" />
-            </el-select>
-          </template>
-        </el-table-column>
         <el-table-column label="通道类型" width="150">
           <template v-slot:default="{ row }">
             <el-select v-model="row.channelType" size="mini" clearable placeholder="未设">
@@ -63,6 +51,18 @@
           <template v-slot:default="{ row }">{{ KIND_LABELS[row.kind] || row.kind }}</template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="80" />
+        <el-table-column v-if="device.protocol === 'onvif'" label="码流" min-width="150">
+          <template v-slot:default="{ row }">
+            <el-select
+              v-model="row.streamRole"
+              size="mini"
+              :placeholder="row.streamOptions.length ? '选择码流' : '未同步'"
+              :disabled="!row.streamOptions.length"
+            >
+              <el-option v-for="o in row.streamOptions" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </template>
+        </el-table-column>
         <el-table-column v-if="device.protocol === 'gb28181'" label="国标编号" min-width="150" show-overflow-tooltip>
           <template v-slot:default="{ row }">{{ row.gbCode || '—' }}</template>
         </el-table-column>
