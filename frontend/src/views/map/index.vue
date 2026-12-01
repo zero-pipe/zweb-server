@@ -86,6 +86,7 @@ import Text from 'ol/style/Text'
 import Icon from 'ol/style/Icon'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import { DEFAULT_CENTER, GAODE_TILES, wgs84ToGcj02 } from '@/components/map/olMapBase'
+import { iconSrc, ICON_ANCHOR } from '@/components/map/deviceIcons'
 import { listDeviceLocations, listDeviceChannels } from '@/api/device'
 import { listChildren, listNodeDevices } from '@/api/catalog'
 import { getMapConfig, saveMapConfig } from '@/api/map'
@@ -192,26 +193,15 @@ export default {
     deviceTypeLabel(code) {
       return this.deviceTypeMap[code] || code || '—'
     },
-    iconBase(deviceType) {
-      switch (deviceType) {
-        case 'bullet':
-        case 'remote_ptz':
-          return 'camera3'
-        case 'ptz':
-          return 'camera2'
-        case 'dome':
-        case 'remote_dome':
-          return 'camera1'
-        default:
-          return 'camera'
-      }
-    },
     featureStyle(feature) {
       const online = feature.get('online')
       const selected = feature.get('selected')
-      const src = `/static/images/gis/${this.iconBase(feature.get('deviceType'))}${online ? '' : '-offline'}.png`
-      const iconStyle = new Style({
-        image: new Icon({ src, anchor: [0.5, 1], scale: selected ? 1.15 : 0.9 }),
+      return new Style({
+        image: new Icon({
+          src: iconSrc(feature.get('deviceType'), online, selected),
+          anchor: ICON_ANCHOR,
+          scale: selected ? 1.05 : 0.92
+        }),
         text: new Text({
           text: feature.get('name') || '',
           offsetY: selected ? 18 : 14,
@@ -221,16 +211,6 @@ export default {
           overflow: true
         })
       })
-      if (!selected) return iconStyle
-      // 选中高亮：点位下方加蓝色光圈
-      const halo = new Style({
-        image: new CircleStyle({
-          radius: 22,
-          fill: new Fill({ color: 'rgba(26,115,232,0.18)' }),
-          stroke: new Stroke({ color: '#1A73E8', width: 2 })
-        })
-      })
-      return [halo, iconStyle]
     },
     load() {
       this.loading = true
