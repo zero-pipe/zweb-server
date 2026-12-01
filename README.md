@@ -1,11 +1,11 @@
 # zws-web-base（zweb-server）
 
-设备接入物联中台 —— 从零重写。当前已完成**登录功能**（前后端 + 单表）。
+设备接入物联中台 —— 从零重写。设计契约总纲见 `docs/zws本体模型.md`，工程契约见 `CLAUDE.md`。
 
 ## 当前已完成
 
 - 登录功能（前后端 + 单表 `zws_user`，默认 admin/admin）
-- 整体前端框架：双列侧栏 / 顶栏 / 多页签 / 登录页 / Element 主题统一（见 `docs/前端规范.md`）
+- 整体前端框架：双列侧栏 / 顶栏 / 多页签 / 登录页 / Element 主题统一（见 `docs/zws本体模型.md` §3 前端规范）
 - 业务页在菜单规范中登记，未实现者显示占位页，逐一接入。
 
 ## 目录结构
@@ -18,8 +18,7 @@ zweb-server/
 ├── configs/config.yaml  # 应用配置
 ├── sql/init_zws_mysql.sql  # 全量建库脚本（唯一 DDL 入口）
 ├── docs/
-│   ├── 数据模型ER.md      # 数据模型 SSOT
-│   └── 前端规范.md        # 前端视觉/布局/菜单/登录 SSOT
+│   └── zws本体模型.md      # 设计契约总纲（数据模型 ER / 设备接入计划 / 前端规范 / 前端交互 / 页面业务矩阵）
 ├── internal/            # 后端（分层：domain / application / infrastructure / interfaces）
 │   ├── domain/user/       # 领域实体 + Repository 接口
 │   ├── application/auth/  # 认证应用服务（只依赖 domain）

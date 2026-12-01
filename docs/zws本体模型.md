@@ -1,0 +1,1069 @@
+# zws 本体模型
+
+> 本文件是 zws 平台的**唯一设计契约总纲**，由原 5 份文档合并而成（数据模型 ER、设备接入实施计划、前端规范、前端交互规范、页面业务矩阵）。
+> 原文档文件已删除；文中「本文 §N」即指本文件对应章节，旧文件名不再有效。
+> 修改结构仍遵循 SSOT 顺序：**本文件（设计权威）→ `sql/init_zws_mysql.sql`（唯一建库脚本）→ GORM 模型**。
+
+## 目录
+
+- **§1 数据模型（ER，设计权威）**
+  - 0. 总约定
+  - 1. 业务切片（新功能必须归入其一）
+  - 2. 表定义
+  - 3. ER 图
+- **§2 设备接入实施计划**
+  - 分批（每批独立验收，可真机验证）
+  - 关键技术决策
+- **§3 前端规范（视觉 / 布局 / 菜单）**
+  - 1. 设计令牌（颜色 / 字体 / 圆角 / 阴影）
+  - 2. 布局骨架
+  - 3. 菜单规范（双列侧栏）
+  - 4. 登录页
+  - 5. Element UI 主题
+  - 6. 约定
+  - 7. 独立前端模块
+  - 8. 电子地图设备图标规范
+- **§4 前端交互规范（页面展示契约）**
+  - 1. 字段三层（硬规则，全局适用，不可协商）
+  - 2. 列表页模板（每页必须登记这些，缺一不许写 Vue）
+  - 3. 排序
+  - 4. 分页
+  - 5. 删除规范
+  - 6. 状态
+  - 7. 页面文案边界（内部决策不上 UI）
+  - 8. 与 AI 的协作方式（避免"AI 猜列"跑偏）
+  - 9. 已登记页面一览
+- **§5 页面业务矩阵**
+  - 页面清单（对应前端 menu.js）
+  - 字段 / 筛选 / 能力依赖
+
+---
+## 1. 数据模型（ER，设计权威）
+
+> 本节是数据库设计的**唯一权威（SSOT）**。改结构顺序：本节 → `sql/init_zws_mysql.sql`（唯一建库脚本）→ `internal/infrastructure/persistence/model/`（GORM 模型）。
+>
+> 当前进展：A 物模型接入 / B 能力体系 / C 目录归属 / D 事件报警 / E 媒体·录制·回放 / G 用户与配置 的表均已落地；表级与列级 DDL↔GORM 已对齐。新增结构按本节逐步扩展。
+
+### 0. 总约定
+
+- 表前缀统一 `zws_`。
+- 主键 `id BIGINT AUTO_INCREMENT`。
+- 时间字段一律 `VARCHAR(50)`，格式 `2006-01-02 15:04:05`（不私自改 DATETIME，全局性改动单独立项）。
+- 字符集 `utf8mb4` / `utf8mb4_unicode_ci`；引擎 InnoDB。
+- 软状态用 `TINYINT(1)`（如 `enabled`），不建 `is_deleted` 通用列，删除留待各业务切片按需设计。
+- 禁止业务代码 `CREATE/ALTER TABLE`；建库唯一入口 `sql/init_zws_mysql.sql`。
+
+### 1. 业务切片（新功能必须归入其一）
+
+| 切片 | 状态 | 涉及表 |
+|---|---|---|
+| G 用户与配置 | **登录、用户/角色、接入鉴权已实现**；国标 SIP 配置、数据字典、对象存储/MQTT 配置已建表 | `zws_user`、`zws_role`、`zws_access_token`、`zws_gb_sip_config`、`zws_dict_type`、`zws_dict_item`、`zws_object_store_config`、`zws_mqtt_config` |
+| A 物模型与接入 | **本期实现（第 1 批）** | `zws_device`、`zws_access_binding`、`zws_channel`、`zws_device_ext`、`zws_channel_ext`、`zws_stream_profile` |
+| B 能力体系 | **本期实现（第 1 批）** | `zws_protocol_operation`、`zws_capability` |
+| C 目录与归属 | **本期实现** | `zws_region`、`zws_group`、`zws_catalog`、`zws_region_code_mapping` |
+| D 事件与报警 | **表已建（批次 3 起写入）** | `zws_event_type`、`zws_event`、`zws_alarm`、`zws_event_source`、`zws_event_subscription` |
+| E 媒体与存储 | 节点 + 录制/云端录像本期实现 | `zws_media_server`、`zws_storage_node`、`zws_record_plan`、`zws_record_plan_channel`、`zws_cloud_record` |
+| F 业务叠加 | 待实现 | （后续登记） |
+
+### 2. 表定义
+
+#### 2.1 `zws_user` — 用户（切片 G）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK AI | 主键 |
+| username | VARCHAR(64) UNIQUE | 登录名 |
+| password | VARCHAR(100) | bcrypt 哈希（60 字节，留余量） |
+| role_id | BIGINT | 角色 id → `zws_role.id`（默认 1 = 内置管理员） |
+| nickname | VARCHAR(64) | 昵称 |
+| enabled | TINYINT(1) | 1 启用 / 0 禁用 |
+| last_login | VARCHAR(50) | 最后登录时间 |
+| create_time | VARCHAR(50) | 创建时间 |
+| update_time | VARCHAR(50) | 更新时间 |
+
+唯一约束：`uk_user_username(username)`；外键 `fk_user_role(role_id) → zws_role(id)`（RESTRICT，角色被引用不可删）。
+
+种子：`admin / admin`（bcrypt cost=10，role_id=1）。重置密码：`go run ./cmd/hashpass <新密码>`。
+
+#### 2.2 A 切片：设备与接入（第 1 批）
+
+**`zws_device` 设备**（物理资产，稳定信息）— 关键列：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK AI | 主键 |
+| internal_code | VARCHAR(32) UK | 平台内码 `D…`（对外身份/流名/事件） |
+| gb_code | VARCHAR(20) | 国标设备码（`NULLIF('')` 函数唯一索引，空可并存） |
+| name / manufacturer / model / firmware / serial_number | — | 设备静态信息 |
+| device_type | VARCHAR(64) | 字典 device_type |
+| online / enabled / status | TINYINT/TINYINT/VARCHAR | 运行时在线 / 启用 / 注册状态 |
+
+**`zws_access_binding` 接入绑定**（设备 1:1）：`device_id` 唯一；`protocol`(gb28181/onvif) + `external_id`（GB码/ONVIF地址）复合唯一（`NULLIF('')`）；`config_json` 存协议凭据（对外脱敏）；`last_seen` 心跳(unix ms)。
+
+**`zws_channel` 通道**：`internal_code` UK、`gb_code`（函数唯一）、`external_key`（协议侧标识：GB 通道号 / ONVIF 物理视频源 `videoSourceToken`）、`kind`（video_sensor 等）、`online/status`；`device_id` 外键。
+> 归一化：**一个物理视频源 = 一个通道**（ONVIF 同源的多个 profile 不再拆成多个通道）；通道默认名 `<设备名称>_channel_<物理通道号>`（与国标兜底命名一致），用户改名在重同步时保留。
+> 不变量：通道归属只认 `zws_catalog`（C 切片）；`channel_ext.gb_json` 是协议原始存档，禁止用于归属查询。
+
+**`zws_device_ext` / `zws_channel_ext`**：经纬度、地图层级、PTZ 类型、方位、`gb_json`、`extra_json` 等易变信息（与主表 1:1）。
+
+**`zws_stream_profile` 码流**：`(channel_id, role)` 唯一，`role ∈ main/sub/third`（主/子/第三码流）；`selector_json` 存协议选择器（ONVIF：`{"profileToken":"…","videoSourceToken":"…"}`；事件按通道 `external_key` 归属，预览按 `role` 选择 profile）。
+
+#### 2.3 B 切片：能力体系（第 1 批）
+
+- **`zws_protocol_operation`**（静态）：`(protocol, operation)` 主键，声明协议实现了哪些操作。种子本期为 `play/event/ptz/preset`（gb28181、onvif）。**云台与预置位供客户端播放器使用，web 播放器不接入**；录像查询、回放本期不做。
+- **`zws_capability`**（三态）：`(channel_id, operation)` 唯一，`supported ∩ configured ∩ available` 才可用；驱动探测写入，业务只读。
+
+#### 2.4 G 切片：国标 SIP 配置
+
+**`zws_gb_sip_config`**（单行 id=1）：`ip/port/domain/device_id/password/alarm/require_pre_register/transport/stream_mode`。批次 3 起 SIP 服务器从此表读配置。
+
+#### 2.5 G 切片：数据字典（第 2 批）
+
+- **`zws_dict_type`**：`code`（唯一）`/name/remark/builtin/sort`。内置类型 `builtin=1` 可停用不可删。
+- **`zws_dict_item`**：`(type_code, value)` 唯一，`label/sort/enabled/builtin`。
+- 内置类型与种子项：
+  - `device_type`：枪机/半球/球机/遥控枪机/遥控半球/多目全景/多目分割/其他
+  - `channel_type`：可见光/热成像/红外/测温/其他
+  - `coordinate_system`：WGS84/CGCS2000/GCJ02/BD09
+  - `manufacturer`：海康/大华/宇视/华为/其他
+- 第 2 批只需**只读**接口 `GET /api/v1/dict/items?type=&enabled=` 供下拉；字典页 `/dict` 的增删改后续实现。
+
+#### 2.6 D 切片：事件与报警（表已建，批次 3 起写入）
+
+> `sql/init_zws_mysql.sql` 与 GORM 模型（`model/event.go`）已按本节定义建表；批次 3 起由 GB28181 报警/位置回调写入 `zws_event/zws_alarm`，订阅状态写 `zws_event_subscription`。批次 4 起 ONVIF PullPoint 事件同表写入（`source=onvif`，`event_id` 前缀 `onvif-`）。
+> 事件时间用 `BIGINT` 毫秒（unix ms，与 `zws_access_binding.last_seen` 一致）；记录时间沿用 `VARCHAR(50)`。
+
+**`zws_event_type` 事件类型（静态注册表 + 种子）**
+
+- `code` PK（motion / line_crossing / intrusion / loitering / video_loss / tamper / audio_abnormal …）
+- `name`、`category`（alarm/info）、`severity`（critical/major/warning/info）
+- `alarm_eligible`（是否投影为报警）、`requires_video`、`sort`、`enabled`
+- `create_time/update_time VARCHAR(50)`
+- 未注册的 `event_type` 允许存在（自定义事件），不进本表。
+
+**`zws_event` 事件（统一信封）**
+
+- `id` PK AI；`event_id VARCHAR(64)` UK（外部事件号，幂等去重）
+- `device_id` FK→device（级联删）；`channel_id` FK→channel（可空，级联删）
+- `event_type VARCHAR(64)`（指向 event_type.code，可为未注册值）
+- `severity VARCHAR(16)`、`status VARCHAR(16)`（new/handled/ignored）
+- `occurred_at BIGINT`、`received_at BIGINT`（ms）
+- `device_internal_code / channel_internal_code`（冗余，便于检索）
+- `bbox_json TEXT`、`image_url VARCHAR(1024)`、`raw_json LONGTEXT`
+- `source VARCHAR(16)`（gb28181/onvif，来源协议）
+- `create_time VARCHAR(50)`
+- 索引：`(device_id,occurred_at)`、`(channel_id,occurred_at)`、`(event_type,occurred_at)`；UK `event_id`。
+
+**`zws_alarm` 报警（处置投影，与事件 1:1，仅 alarm_eligible 事件生成）**
+
+- `id` PK AI；`event_id VARCHAR(64)` UK FK→event.event_id（级联删）
+- `device_id`、`channel_id`（可空）、`alarm_code VARCHAR(64)`（=event_type）
+- `severity`、`alarm_time BIGINT`（ms）
+- `device_internal_code / channel_internal_code`（冗余）
+- `longitude/latitude DECIMAL(10,7)`（沿用设备/通道扩展的坐标精度）、`bbox_json TEXT`
+- `status VARCHAR(32)` 默认 `unhandled`（unhandled/handled/ignored）
+- `handled_by VARCHAR(128)`、`handled_at BIGINT`、`remark VARCHAR(255)`
+- `create_time VARCHAR(50)`
+- 索引：`(alarm_time)`、`(status)`、`(device_id)`；UK `event_id`。
+
+**`zws_event_source` 事件来源（可配置，批次 4 起用于 ONVIF 事件通道/来源映射）**
+
+- `id` PK AI；`device_id` FK→device（级联删）；`channel_id` FK→channel（可空，级联删）
+- `kind VARCHAR(32)`（gb_alarm / onvif_pullpoint …）、`external_key VARCHAR(255)`
+- `enabled TINYINT(1)`、`config_json TEXT`
+- `create_time/update_time VARCHAR(50)`
+
+**`zws_event_subscription` 订阅/布防状态（核心）**
+
+- `id` PK AI；`device_id` FK→device（级联删）
+- `protocol VARCHAR(16)`（gb28181/onvif）
+- `kind VARCHAR(32)`：GB=`catalog|mobile_position|alarm`；ONVIF=`event`
+- `enabled TINYINT(1)` 默认 0（是否启用订阅）
+- `cycle_sec INT`（GB SUBSCRIBE 有效期/刷新周期，默认 60）
+- `interval_sec INT`（mobile_position 上报间隔，默认 0）
+- `remote_id VARCHAR(128)`（GB Call-ID / ONVIF SubscriptionReference）
+- `status VARCHAR(16)`（active/expired/error）
+- `last_error VARCHAR(500)`、`last_notify BIGINT`（ms）、`expire_at BIGINT`（ms）
+- `create_time/update_time VARCHAR(50)`
+- 唯一键 `uk_sub_device_kind (device_id, kind)`；索引 `(device_id)`。
+
+**订阅生命周期（批次 3/4 实现）**
+
+1. 设备上线（GB REGISTER 成功 / ONVIF 连接成功）后，平台对 `enabled=1` 的 kind 自动 `SubscribeEvents`，写回 `remote_id/status=active/expire_at`。
+2. 定时刷新（GB SUBSCRIBE 到期前重订）；`last_notify` 记最近一次 NOTIFY/Pull。
+3. 关闭订阅：`UnsubscribeEvents`，`status` 置 ended，`enabled=0`。
+4. 事件到达：驱动 → `EventSink.HandleEvent` → 按 event_type 写入 `zws_event`；`alarm_eligible` 的同步投影 `zws_alarm`。
+
+
+#### 2.7 E 切片：媒体节点与存储节点（自注册）
+
+> 节点由各自服务通过 **hook（启动注册 + 心跳）** 自动 upsert 入库，页面只做**改名 + 查看状态**，不做启停/增删/远程控制。
+> 在线判定：hook 心跳刷新 `online=1` 与 `last_hb`；后台巡检 `last_hb` 超过窗口（心跳 30s×3 ≈ 90s）未刷新置 `online=0`。
+> `secret` 为敏感字段，GORM/出参均 `json:"-"`，永不下发前端。
+
+**`zws_media_server` 媒体节点（ZMS）** — 来自 `on_server_started / on_server_keepalive`
+
+- `id` PK AI；`media_server_id VARCHAR(64)` UK（ZMS 自报 `mediaServerId`）
+- `name VARCHAR(128)` 展示名（默认「ZMS-<ip>」，用户可改，重注册保留）
+- `ip / hook_ip VARCHAR(64)`；`secret VARCHAR(128)` 敏感
+- 端口：`http_port / http_ssl_port / rtsp_port / rtsp_ssl_port / rtmp_port / rtmp_ssl_port / srt_port / webrtc_port_min / webrtc_port_max INT`
+- 能力：`enable_rtsp / enable_rtmp / enable_hls / enable_srt / enable_webrtc TINYINT(1)`
+- `version VARCHAR(32)`；`online TINYINT(1)`；`last_hb BIGINT`(ms，与 `access_binding.last_seen` 一致)
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_storage_node` 存储节点（ZCS）** — 来自 `on_storage_started / on_storage_keepalive`
+
+- `id` PK AI；`node_id VARCHAR(64)` UK（ZCS 自报 `mediaServerId`，默认 `zstorage`）
+- `name VARCHAR(128)`（默认「ZCS-<ip>」，可改，重注册保留）；`ip / hook_ip`；`secret VARCHAR(128)` 敏感
+- `http_port / rtsp_port INT`（控制端口 / RTSP 回放端口）
+- 容量：`capacity_gb / used_gb BIGINT`；`slots / free_slots INT`（槽位总数 / 空闲）
+- `playback_app VARCHAR(32)` 默认 `playback`（RTSP 回放 app）
+- `version VARCHAR(32)`；`online TINYINT(1)`；`last_hb BIGINT`(ms)
+- `create_time / update_time VARCHAR(50)`
+
+#### 2.8 G 切片：基础设施配置（对象存储 / MQTT）
+
+> 事件管道（事件图片归档、事件消息推送）使用的单行配置；页面 `/infra` 只做配置编辑与连通性检查。
+> 敏感字段（`secret_key`、`password`）不出参；保存时留空表示不修改。
+> 本批只落配置与配置校验；事件管道对接（上传/发布）在事件分发批次使用这两张表。
+> **MySQL / Redis 连接参数属于部署配置（`configs/config.yaml`），不入库**；`/infra` 页面可修改并写回配置文件，保存后需重启服务生效（MySQL/Redis 当前状态由运行时连接 ping 得到）。
+
+**`zws_object_store_config` 对象存储配置**（单行 id=1）
+
+- `id` BIGINT PK（固定 1）
+- `enabled TINYINT(1)`、`provider VARCHAR(32)`（noop / minio / s3）
+- `endpoint VARCHAR(255)`、`region VARCHAR(64)`、`bucket VARCHAR(128)`
+- `access_key VARCHAR(128)`、`secret_key VARCHAR(256)`（敏感）
+- `use_ssl TINYINT(1)`、`path_style TINYINT(1)`（MinIO 建议开）、`public_base VARCHAR(255)`（直链前缀，可空）
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_mqtt_config` 消息队列配置**（单行 id=1）
+
+- `id` BIGINT PK（固定 1）
+- `enabled TINYINT(1)`、`broker VARCHAR(255)`（`tcp://host:1883` / `ssl://host:8883`）
+- `client_id_prefix VARCHAR(64)`、`username VARCHAR(128)`、`password VARCHAR(256)`（敏感）
+- `topic_prefix VARCHAR(128)`、`qos TINYINT`（0/1/2）、`keepalive_sec INT`
+- `tls_enabled TINYINT(1)`、`ca_cert / client_cert / client_key TEXT`（证书文件路径）
+- `create_time / update_time VARCHAR(50)`
+
+#### 2.9 C 切片：目录与归属（行政区划 / 业务分组 / 目录挂载）
+
+> 本期实现。归属**唯一事实源**为 `zws_catalog`（多态多挂载）；`zws_region` / `zws_group` 各自自关联成树。
+> 旧工程「目录归属查 `channel_ext.gb_json` / civilCode 存通道扩展」的模式**不复制**。
+
+**`zws_region` 行政区划（自关联树）**
+
+- `id` BIGINT PK AI；`parent_id` BIGINT NULL，FK→`zws_region(id)` **ON DELETE SET NULL**
+- `code` VARCHAR(20) **UNIQUE**（区划码，如 `110101`）；`name` VARCHAR(128)；`sort` INT 默认 0
+- `create_time / update_time VARCHAR(50)`
+- 索引 `idx_region_parent(parent_id)`。
+- 「一键建树」按区划编码自动补齐上级链路（数据源 `internal/domain/civilcode`，已内嵌）。
+
+**`zws_group` 业务分组（自关联树）**
+
+- 结构同 `zws_region`：`id / parent_id(FK→zws_group SET NULL) / code(VARCHAR(20) UNIQUE) / name / sort / 时间`。
+- 业务分组码为本工程内部编码，不等同国标 215/216 节点码。
+
+**`zws_catalog` 目录挂载（多态多挂载）**
+
+- `id` BIGINT PK AI
+- `region_id` BIGINT NULL，FK→`zws_region` **ON DELETE CASCADE**
+- `group_id` BIGINT NULL，FK→`zws_group` **ON DELETE CASCADE**
+- `target_type` VARCHAR(16)（`device` / `channel`，本期只用 `device`）
+- `target_id` BIGINT（多态，应用层保证对象存在）
+- `sort` INT 默认 0；`create_time VARCHAR(50)`
+- 唯一键：`uk_catalog_region(region_id,target_type,target_id)`、`uk_catalog_group(group_id,target_type,target_id)`（NULL 互不冲突）。
+- 索引 `idx_catalog_target(target_type,target_id)`。
+- 应用层不变式：`region_id` / `group_id` **恰好一个非空**；同一设备可挂多个节点（「多挂载」），同节点不重复。
+- **⚠ 多态清理不变式**：`target_id` 多态**无外键**，删设备/通道时必须**应用层清理**对应 catalog 行，否则产生孤儿。
+  删设备时在 `DeviceRepository.DeleteDevice` 事务内一并删除 `(target_type='device' AND target_id=设备id)` 与该设备各通道的
+  `(target_type='channel' AND target_id∈通道ids)` 行；删区划/分组节点时其 catalog 行由 FK `ON DELETE CASCADE` 自动清除（不删设备本身）。
+
+**`zws_region_code_mapping` 区划→对外国标码映射（可空，单期仅配置）**
+
+- `region_id` BIGINT **PK**，FK→`zws_region` **ON DELETE CASCADE**
+- `gb_code` VARCHAR(20) NOT NULL（对外国标码，20 位数字；未配置则按默认规则推导）
+- `update_time VARCHAR(50)`
+- 本期只落配置并在 `/region` 页维护，供未来国标级联使用（级联本期不做）。
+
+#### 2.10 E 切片：录制与云端录像（按设备连续录制 + 云端录像回放）
+
+> 录制统一由 **ZCS** 承担（MPEG-PS 落盘 + HTTP-FLV/RTSP 回放），ZMS 只做实时预览转封装。
+> **交互按设备维度**（一台设备一条录制配置，对其全部视频通道连续录制，无时段概念）；保留天数由 ZCS 全局配置决定。
+> **录像状态**（录制中/已停止/未添加）由后台看护器按 ZCS `record/list` 对齐回写，非手工维护。
+
+**`zws_record_plan` 设备录制配置**（一台设备一条）
+
+- `id` BIGINT PK AI
+- `device_id` BIGINT **UK**（一台设备一条）；`device_internal / device_gb_code VARCHAR(64)` 快照（展示用）
+- `enabled TINYINT(1)`：1 录制启用 / 0 停止
+- `remark VARCHAR(255)`
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_record_plan_channel` 计划→通道录制任务**（连续录制，每视频通道一条）
+
+- `id` BIGINT PK AI；`plan_id / device_id / channel_id BIGINT`
+- `channel_internal VARCHAR(64)` 通道内码
+- `channel_key VARCHAR(160)` **UK**：`<设备内码>_<通道内码>`（= 预览流名 = ZCS `channel`）
+- `rec_state TINYINT`：0 未录制 / 1 录制中 / 2 异常（看护器回写）
+- `create_time / update_time VARCHAR(50)`
+
+**`zws_cloud_record` 云端录像片段**（ZCS `on_record_ps` 封口回调登记）
+
+- `id` BIGINT PK AI
+- `device_id / channel_id BIGINT`（**真实落值**，用于按通道+时间检索）
+- `device_internal / channel_internal / channel_key VARCHAR(160)`
+- `slot_id BIGINT`：ZCS 槽位号；`storage_node_id VARCHAR(128)`
+- `start_ms / end_ms / duration_ms / size_bytes BIGINT`（**统一毫秒**，无秒/毫秒混用）
+- `status TINYINT`：1 录制中 / 2 正常 / 3 残片
+- `create_time VARCHAR(50)`
+- 约束：`UNIQUE KEY (channel_key, slot_id)`；`KEY (channel_id, start_ms)`（天时间轴查询）；`KEY (start_ms)`
+
+#### 2.11 G 切片：角色与接入鉴权
+
+> 角色权限为**一级菜单（能力域）可见性**，权限码与 `frontend/src/layout/menu.js` 的 `primaryMenus[].id` 一一对应：`app / access / media / storage / org / ops / user`。
+> 本批只做菜单可见性（登录返回权限码，前端侧栏按权限过滤）；接口级鉴权后续接入。
+
+**`zws_role` 角色**
+
+- `id` BIGINT PK AI
+- `name VARCHAR(50)` UK
+- `authority VARCHAR(512)`：`*` 表示全部菜单；否则为 JSON 数组（菜单码），如 `["access","media"]`
+- `builtin TINYINT(1)`：1 = 内置管理员角色（固定全部权限，不可删除）
+- `create_time / update_time VARCHAR(50)`
+
+种子：`(1, '管理员', '*', 1)`；内置角色权限固定，仅名称可改。
+校验：菜单码必须在上述 7 个之内；删除角色前若仍有用户引用则阻断（DB 外键 RESTRICT + 应用层提示）。
+
+**`zws_access_token` 对外接入密钥**
+
+> 供外部集成方携带（如推/拉流 URL 的 `?token=`）的凭证。列表**只回显掩码**（如 `abcd****wxyz`），完整串仅在「新建 / 重置」时返回一次。
+
+- `id` BIGINT PK AI
+- `name VARCHAR(128)` 集成方名称
+- `token VARCHAR(128)` UK（密钥串，长度 ≤128，不含英文逗号）
+- `enabled TINYINT(1)` 默认 1；停用即失效
+- `remark VARCHAR(255)`
+- `create_time / update_time VARCHAR(50)`
+
+**权限码解析规则**
+
+- `role_id = 1`（内置管理员）或 `authority = '*'` → 返回全部菜单码。
+- 其余按 JSON 数组解析并去重、过滤未知码；解析失败视为无权限。
+- 登录 / `GET /api/v1/auth/profile` 返回用户角色与权限码；前端侧栏据此只渲染有权限的一级菜单。
+
+#### 2.11 G 切片：电子地图配置（默认中心点）
+
+> 单行（`id=1`）。页面 `/map` 进入时读取该中心点/缩放作为初始视野；用户在工具栏「设为默认中心」保存当前视图中心+缩放。
+> `center_lng/center_lat` 存**高德底图显示坐标（GCJ02）**，可空（空=未配置，前端用内置默认视野）。
+
+**`zws_map_config` 电子地图配置**
+
+- `id` BIGINT PK（固定 1）
+- `center_lng / center_lat DOUBLE NULL`（默认中心，GCJ02）
+- `zoom INT` 默认 12
+- `update_time VARCHAR(50)`
+
+### 3. ER 图
+
+```mermaid
+erDiagram
+    zws_device ||--o| zws_access_binding : "接入绑定1:1"
+    zws_device ||--o{ zws_channel : "拥有通道"
+    zws_device ||--o| zws_device_ext : "扩展"
+    zws_channel ||--o| zws_channel_ext : "扩展"
+    zws_channel ||--o{ zws_stream_profile : "码流"
+    zws_channel ||--o{ zws_capability : "能力三态"
+
+    zws_device {
+        bigint id PK
+        varchar internal_code UK
+        varchar gb_code
+        varchar name
+        varchar device_type
+        tinyint online
+        tinyint enabled
+        varchar status
+    }
+    zws_access_binding {
+        bigint id PK
+        bigint device_id UK
+        varchar protocol
+        varchar mode
+        varchar external_id
+        varchar endpoint
+        longtext config_json
+        bigint last_seen
+    }
+    zws_channel {
+        bigint id PK
+        bigint device_id
+        varchar internal_code UK
+        varchar gb_code
+        varchar external_key
+        varchar kind
+        varchar name
+        tinyint online
+    }
+    zws_stream_profile {
+        bigint id PK
+        bigint channel_id
+        varchar role
+        text selector_json
+        tinyint is_default
+    }
+    zws_capability {
+        bigint id PK
+        bigint channel_id
+        varchar operation
+        tinyint supported
+        tinyint configured
+        tinyint available
+    }
+    zws_protocol_operation {
+        varchar protocol PK
+        varchar operation PK
+        varchar label
+    }
+    zws_dict_type ||--o{ zws_dict_item : "类型下有项"
+    zws_dict_type {
+        bigint id PK
+        varchar code UK
+        varchar name
+        tinyint builtin
+    }
+    zws_dict_item {
+        bigint id PK
+        varchar type_code
+        varchar value
+        varchar label
+        tinyint enabled
+    }
+    zws_role ||--o{ zws_user : "角色"
+    zws_role {
+        bigint id PK
+        varchar name UK
+        varchar authority
+        tinyint builtin
+    }
+    zws_user {
+        bigint id PK
+        varchar username UK
+        bigint role_id
+        tinyint enabled
+    }
+    zws_access_token {
+        bigint id PK
+        varchar token UK
+        varchar name
+        tinyint enabled
+    }
+    zws_region ||--o{ zws_region : "父/子"
+    zws_group ||--o{ zws_group : "父/子"
+    zws_region ||--o{ zws_catalog : "挂载"
+    zws_group ||--o{ zws_catalog : "挂载"
+    zws_device ||--o{ zws_catalog : "多态target_id"
+    zws_region ||--o| zws_region_code_mapping : "对外码"
+    zws_region {
+        bigint id PK
+        bigint parent_id
+        varchar code UK
+        varchar name
+        int sort
+    }
+    zws_group {
+        bigint id PK
+        bigint parent_id
+        varchar code UK
+        varchar name
+        int sort
+    }
+    zws_catalog {
+        bigint id PK
+        bigint region_id
+        bigint group_id
+        varchar target_type
+        bigint target_id
+        int sort
+    }
+    zws_region_code_mapping {
+        bigint region_id PK
+        varchar gb_code
+    }
+    zws_device ||--o{ zws_event : "产生事件"
+    zws_channel ||--o{ zws_event : "通道事件"
+    zws_event ||--o| zws_alarm : "报警投影1:1"
+    zws_device ||--o{ zws_event_subscription : "订阅"
+    zws_event_type ||--o{ zws_event : "类型"
+    zws_event {
+        bigint id PK
+        varchar event_id UK
+        bigint device_id
+        bigint channel_id
+        varchar event_type
+        bigint occurred_at
+    }
+    zws_alarm {
+        bigint id PK
+        varchar event_id UK
+        bigint device_id
+        varchar status
+        bigint alarm_time
+    }
+    zws_event_subscription {
+        bigint id PK
+        bigint device_id
+        varchar kind
+        tinyint enabled
+        varchar status
+    }
+    zws_event_type {
+        varchar code PK
+        varchar name
+        varchar severity
+        tinyint alarm_eligible
+    }
+```
+
+---
+
+## 2. 设备接入实施计划
+
+> 范围：设备管理 → 设备接入。本期只做 **gb28181** 与 **onvif** 两种协议。
+> 协议能力：**登录认证 / 事件订阅 / 心跳 / 预览 / 云台（控制 + 预置位）**。**不做** 国标级联、国标设备侧录像查询/回放（平台自录 ZCS 云端回放除外）。
+> **云台与预置位供客户端播放器使用**；**web 播放器不接入云台**（协议层仍实现并对外提供接口）。
+> 预览依赖**外部媒体服务器**（ZMS，已具备实例），平台只做客户端，不实现流媒体。
+
+### 分批（每批独立验收，可真机验证）
+
+| 批次 | 内容 | 真机 | 状态 |
+|---|---|---|---|
+| **1 地基** | 3rdparty 两库迁移 + A/B/G 表（设备/绑定/通道/扩展/码流/能力/协议矩阵/SIP配置）+ 分层骨架 + channeldrv 接口 | 否 | **已完成** |
+| **2 设备/通道管理** | 设备、通道、绑定 CRUD + 数据字典 + 前端 `/devices` 页（列表/新增/编辑/地图选点/删除/通道列表） | 否 | **已完成** |
+| **3 GB28181 接入** | SIP 服务器（读 SIP 配置）+ REGISTER 鉴权 + 心跳保活 + MANSCDP 订阅（目录/位置/报警）+ 目录同步落通道；建 D 切片事件表并写 `zws_event/zws_alarm` | **是** | 进行中（待真机联调） |
+| **4 ONVIF 接入** | 设备增删鉴权 + 媒体 profile 发现落通道 + 心跳探活 + PullPoint 事件订阅；事件进 D 切片 | **是** | **已完成（真机验证；ONVIF 预览已可用）** |
+| **5 预览** | 媒体节点配置 + mediakit 客户端；GB: INVITE→RTP→ZMS；ONVIF: RTSP 拉流代理；**独立 web 播放器模块**（只播放，不带云台） | **是** | ONVIF 已通（RTSP 拉流代理）；GB 待真机联调 |
+| **6 云台** | 协议层实现 PTZ 控制 + 预置位，**经接口提供给客户端播放器**；web 播放器不接入，web 不做云台 UI | **是** | 待做 |
+
+> **5.5 录制与回放（E 切片，已实现）**：设备维度连续录制（复用预览取流→ZCS 拉流落 PS）+ 看护器对齐 + 云端录像按通道按天时间轴回放（ZCS HTTP-FLV 复用 Jessibuca）。录制统一 ZCS，不做 ZMS MP4。
+
+> 播放器边界：**web 播放器**（本项目 `frontend/src/components/player/`，批次 5）只做播放；
+> **客户端播放器**独立，经协议接口使用预览/云台/预置位。二者共用后端 `channeldrv.Driver`。
+
+### 关键技术决策
+
+- **协议库复用**：`3rdpart/gb28181-go`（独立 module，本地 replace）、`3rdpart/onvif-go`（包内路径已改为 `zweb-server/3rdpart/onvif-go`；批次 4 修正 PullMessages 对标准 `wsnt:Message > tt:Message` 嵌套形态的解析）。
+- **ONVIF 通道归一化**：一个物理视频源（`videoSourceToken`）= 一个通道；同一源的多个 profile 落为通道码流（`zws_stream_profile` 的 main/sub/third），通道 `external_key` 用视频源 token，默认名 `<设备名称>_channel_<物理通道号>`；每次重连成功都做一次同步，旧形态（profile 即通道）自动收敛。
+- **ONVIF 驱动分层**：业务接口在 `internal/application/onvif`（`Client`/`Factory` 接口 + 同步/心跳/事件用例），协议实现 `internal/infrastructure/onvifdrv`（包 3rdpart/onvif-go）；设备页「同步」与订阅开关经 `access` 按协议分发。播放/云台/预置位在批 5/6 落 `channeldrv.Driver` 时复用同一 Client。
+- **驱动抽象**：`internal/application/channeldrv.Driver`（play/ptz/预置位/capabilities）+ `EventDriver`/`EventSink`（事件订阅）。业务层只依赖接口。
+- **媒体**：外部 ZMS，经 `/index/api/*` 对接（批次 5 引入 mediakit 客户端 + `zws_media_server` 节点表）。
+- **录制/存储**：统一由 **ZCS（zstorage）** 承担（MPEG-PS 落盘 `.zslot` + RTSP 回放，`/index/api/zstorage/*`）。**不做 ZMS 的 MP4 录制**；ZMS 仅负责实时预览转封装。录制片段封口经 ZCS `on_record_ps` hook 登记 `zws_cloud_record`，`record/query` 用于对账/补录。
+- **能力两层**：协议静态矩阵 `zws_protocol_operation`（种子=play/event/ptz/preset）+ 通道三态 `zws_capability`。云台/预置位仅客户端播放器用。
+- **事件与报警（D 切片）**：表结构契约见 §1 数据模型 §2.6，批次 3/4 落地时同步 DDL/GORM。订阅交互见 §5 页面业务矩阵「设备订阅开关」。
+- **SSOT**：改表同步本文 §1 数据模型 → `sql/init_zws_mysql.sql` → GORM 模型。
+
+---
+
+## 3. 前端规范（视觉 / 布局 / 菜单）
+
+> 前端**视觉**的唯一权威（交互契约见 §4）。所有页面按本规范产出，禁止临时造色/造布局。
+> 技术栈：Vue 2.6 + Element UI 2.15 + vue-router 3 + vuex 3 + axios + Vite。
+
+### 1. 设计令牌（颜色 / 字体 / 圆角 / 阴影）
+
+唯一来源：`frontend/src/styles/variables.scss`。样式里**只引用变量**，不写字面量颜色。
+
+#### 品牌色（Google Material）
+| 令牌 | 值 | 用途 |
+|---|---|---|
+| `$brandBlue` | `#1A73E8` | 主色：按钮、选中态、链接、强调 |
+| `$brandBlueDark` | `#174EA6` | 主色按下/深态 |
+| `$brandGreen` | `#34A853` | 成功 / 在线 |
+| `$brandRed` | `#EA4335` | 危险 / 告警 |
+| `$brandYellow` | `#FBBC04` | 警告 |
+
+#### 中性色
+| 令牌 | 值 | 用途 |
+|---|---|---|
+| `$textMain` | `#202124` | 主文字 |
+| `$textSub` | `#5F6368` | 次文字/菜单默认 |
+| `$textHint` | `#80868B` | 提示/placeholder |
+| `$borderColor` | `#E8EAED` | 常规边框/分割线 |
+| `$borderStrong` | `#DADCE0` | 输入框边框 |
+| `$surface` | `#FFFFFF` | 卡片/面板底 |
+| `$pageBg` | `#F8F9FA` | 页面背景 |
+| `$hoverBg` | `#F1F3F4` | hover 底色 |
+| `$activeBg` | `#E8F0FE` | 选中浅蓝底 |
+
+#### 字体 / 字号 / 圆角 / 阴影
+- 字体栈 `$fontFamily`（系统字体优先，中英混排）。
+- 字号：正文 14 / 控件 13 / 辅助 12。
+- 圆角：`$radiusSm 6 / $radiusMd 8 / $radiusLg 12`。
+- 阴影：`$shadowSm / $shadowMd / $shadowLg`（见 variables）。
+- 间距：4 的倍数 `$space1..$space6`。
+
+### 2. 布局骨架
+
+`frontend/src/layout/`：
+
+- **双列侧栏** `components/Sidebar`：一级图标栏（默认 84px，收起 64px）+ 二级文字面板（默认 176px，可拖拽 140–280）。
+- **顶栏** `components/Navbar`：折叠按钮 + 面包屑 + 用户下拉（注销）。高 50px。
+- **页签** `components/TagsView`：多标签页，右键菜单（刷新/关闭/关闭其他/关闭全部）。高 40px。
+- **内容区** `components/AppMain`：页面切换过渡 `fade-transform`，KeepAlive 缓存。
+
+#### 选中态规范
+- 一级/二级菜单选中：底色 `$activeBg`、文字 `$brandBlue`、左侧 3px 蓝色强调条（`inset 3px 0 0 $brandBlue`）。
+- 页签选中：同内容区底色，文字蓝、加粗。
+
+### 3. 菜单规范（双列侧栏）
+
+唯一来源：`frontend/src/layout/menu.js` 的 `primaryMenus`。
+
+- 一级 = 能力域（无 path，点击跳到首个子项）。
+- 二级 = 业务页（`path` 必须与 `vue-router` 路由一致）。
+- 路由由菜单自动生成（`router/index.js` 的 `buildMenuRoutes`）：已实现页在 `implemented` 映射登记组件，其余落到 `PlaceholderPage`。
+- **新增页面 = 在 menu.js 加二级项 + 在 implemented 映射挂组件**，两步即可，路由自动生效。
+
+能力域 ↔ 业务切片（对应 CLAUDE.md §2）：应用/接入/媒体/存储/组织/运维/用户。
+
+#### 菜单约束（迁移时不得加回）
+
+以下菜单已明确删除，后续迁移/重写**不得恢复**：
+
+- 应用管理 → 分屏监控 `/live`
+- 接入管理 → 插件管理 `/plugins`
+- 运维管理 → 资源监控 `/dashboard`、历史日志 `/operations/historyLog`、实时日志 `/operations/realLog`
+- 一级「系统配置」整组删除；其「数据字典 `/dict`」移入**运维管理**。
+
+登录后落地页为 `/devices`（不再有 `/dashboard` 欢迎页）。
+
+### 4. 登录页
+
+`frontend/src/views/Login.vue`：左品牌舞台（Logo + 文字）+ 右白色表单面板两栏布局。
+
+- 账号密码默认预填 `admin / admin`。
+- 登录成功 `store.commit('setAuth')` → 跳 `/dashboard`（或 `redirect`）。
+- 默认账号在生产前必须修改。
+
+### 5. Element UI 主题
+
+`frontend/src/styles/element-ui.scss` 已把 Element 主色、圆角、字号、弹窗、表格等统一到本规范（主色 `#1A73E8`）。新页面直接用 Element 组件即自动符合规范，不要再局部覆盖主色。
+
+### 6. 约定
+
+- 页面根容器用 `.app-container`（内边距 20px），卡片用 `.app-card`。
+- 需要新字段/交互，先在 §5 页面业务矩阵 登记，再改前后端。
+- 不在页面里硬编码后端没有的字段。
+
+### 7. 独立前端模块
+
+- **地图模块** `frontend/src/components/map/`：基于 OpenLayers（`ol`）。共享底图/坐标模块 `olMapBase.js`：默认**高德 XYZ 瓦片（免 key，GCJ02）**，可传 `tileUrl` 覆盖；设备坐标一律按 **WGS84 存储**，展示前 `wgs84→gcj02`、选点回填前 `gcj02→wgs84`。电子地图页 `/map` 与设备编辑「地图选点」(`MapPicker.vue`) 共用同一套底图与换算，**禁止各页各写一套地图**。
+- **播放器模块** `frontend/src/components/player/`：**web 播放器只做播放**（批次 5）。**云台/预置位不做进 web 播放器**——由独立客户端播放器经后端协议接口使用。播放/停止对接外部 ZMS 媒体服务器。
+
+### 8. 电子地图设备图标规范
+
+设备在电子地图上的标记**必须按设备类型用对应图标**（让人看图即知是什么设备），**禁止用几何圆点/临时色块**。
+
+#### 8.1 类型来源
+图标类型以**数据字典 `device_type`** 为准（当前 8 类）。新增设备类型必须同时补齐对应图标映射，不得留空白。
+
+#### 8.2 类型 → 图标（映射唯一来源）
+| device_type | 中文 | 图标 id | 形态 |
+|---|---|---|---|
+| bullet | 枪机 | `gun` | 枪机（筒形） |
+| dome | 半球 | `dome` | 半球（海螺） |
+| ptz | 球机 | `ptz` | 球机 |
+| remote_ptz | 遥控枪机 | `gun_remote` | 枪机+遥控标识 |
+| remote_dome | 遥控半球 | `dome_remote` | 半球+遥控标识 |
+| multi_panorama | 多目全景 | `panorama` | 多镜头全景 |
+| multi_split | 多目分割 | `multi_split` | 多画面分割 |
+| other | 其他 | `camera` | 通用摄像头 |
+
+#### 8.3 状态（四态，纯矢量自绘）
+图标唯一来源为 `frontend/src/components/map/deviceIcons.js`（`getDeviceIcon(rawType,{online,selected})`），运行时按 类型×状态 生成 SVG data URL，**不落 PNG 资源**。四态：
+- **在线** `online`：主体深蓝 `#2B3A55`，镜头镂空白。
+- **离线** `offline`：主体灰 `#9AA0A6`，镜头镂空白，`opacity .95`。
+- **选中在线** `selected`：主体品牌蓝 `#1A73E8` + 品牌蓝 `feDropShadow` 辉光。
+- **选中离线** `offline_selected`：主体灰蓝 `#94A3B8` + 灰蓝辉光。
+> 高亮**必须**用图标自身集成辉光（`feDropShadow`），**禁止**在地理坐标上另画几何圆（锚点与图标不一致，必然错位）。
+> 配色取设计令牌并适配高德浅色底图（规范演示 HTML 的深色预览「在线=白」在浅底图上不可用，故主体改深蓝/品牌蓝/灰）。
+
+#### 8.4 画布与几何
+- 画布：常规 `48×40`，`panorama`（多目全景）`56×40`，`viewBox` 同画布。
+- 所有图形**底边严格对齐 `y=36`**（底部留 4px 辉光余量），保证四态切换零位移。
+- 字典 `device_type` → 图形 id 映射见 `DICT_TYPE_MAP`（含数字/别名回落，未知回落 `camera`）。
+
+#### 8.5 锚点与排布
+- OpenLayers 用**分数锚点** `anchor: [0.5, 0.9]`（= 图形底边 y=36 / 画布高 40），即**底边中点对齐地理坐标**；设备名标签置于图标下方。
+- 缩放：默认 `scale≈0.92`，选中 `1.05`；四态同一图形与锚点，切换不跳。
+
+#### 8.6 交互（配合 §交互规范）
+- 悬停点位：在图标正上方浮出信息浮层（名称/编号/类型/通道/状态），移开消失。
+- 点击点位：直接弹播放器（取该设备首个视频通道）。
+- 树中选中设备：对应点位切换为**高亮套装**并居中定位。
+
+---
+
+## 4. 前端交互规范（页面展示契约）
+
+> 本节是**页面"展示什么、怎么交互"的唯一契约**，与 §3 前端规范（视觉/布局/配色）并列：
+> §3 管"好不好看"，本节管"该不该露、怎么排、怎么删"。
+> 新页面/改页面前：先在 §5 页面业务矩阵 按本规范的**页面模板**登记，再写前后端。禁止前端临时拼字段。
+
+### 1. 字段三层（硬规则，全局适用，不可协商）
+
+| 层 | 内容 | 展示策略 |
+|---|---|---|
+| **业务标识层** | 名称、国标编号(`gb_code`)、类型、状态、时间、位置、级别 | 列表可展示 |
+| **系统层** | 内码(`internal_code`，D…/C…)、数据库 `id`、`create_time/update_time`、`raw_json/bbox_json` | **默认隐藏**；只进"排障详情"折叠区 |
+| **敏感层** | 密码、`config_json` 凭据、token | **永不展示**；后端已 `json:"-"` 的字段不得再透出 |
+
+铁律：
+- **内码、DB id、原始 JSON 一律不进主表列**。用户认的是"国标编号 + 名称"。
+- 需要展示"设备/通道"时，用**可读名称**（后端查询 join 补 `deviceName/channelName`），不得用内码顶替。
+- 时间列展示用 `YYYY-MM-DD HH:mm:ss`；空值显示 `—`。
+
+#### 1.1 国标码（`gb_code`）的特殊约束
+
+- **只在国标（`protocol=gb28181`）对接场景暴露/展示**；**非国标（ONVIF 等）列表/详情不展示国标码**。
+- 国标码是 20 位数字，**可读性弱**：仅作为"国标对接标识"出现，列名要写清（如"国标编号"），且**不作为用户主要识别手段**（主识别用名称）。
+- 非国标协议下，代表接入地址的是 `endpoint`（`IP:端口`），**不要**用 `external_key`（ONVIF 的 profileToken 一类内部标识）冒充可读编码展示给用户。
+
+### 2. 列表页模板（每页必须登记这些，缺一不许写 Vue）
+
+写进 §5 页面业务矩阵 对应页面小节：
+
+1. **谁用 / 做什么决策**：决定列顺序——按用户扫读任务排，不按数据字段顺序。
+2. **列清单**：列名 · 所属层级(业务/系统/敏感) · 宽度 · 是否可排序。
+3. **默认排序**（见 §3）。
+4. **分页**（见 §4）。
+5. **筛选**：哪些字段可筛。
+6. **行操作**：按钮清单（含删除，见 §5）。
+7. **空态 / 加载态 / 错误态**（见 §6）。
+
+### 3. 排序
+
+- **列表默认按"添加先后"排序（主键自增 `id`）**，不做逐列点击排序；不用 `update_time`（心跳会污染，重写已把心跳独立到 `last_seen`）。
+- **事件/报警列表默认"最新在前"**（时间 DESC）；其中**事件列表提供"正排 / 倒排"切换**（最早在前 ↔ 最新在前），由用户在页面选择。
+- 排序与分页都在**后端**完成，前端不对当前页排序。
+
+### 4. 分页
+
+- 默认每页 **15**，可选 **10 / 15 / 20 / 50**。
+- 后端分页（`LIMIT/OFFSET`），返回 `{list,total}`；前端不得拉全量再切。
+- 切换筛选/排序时回到第 1 页。
+
+### 5. 删除规范
+
+1. **二次确认弹窗显示对象名称**（不是 ID）；批量删除额外确认。
+2. **级联按外键**：删设备 → 通道/扩展/绑定（DB `ON DELETE CASCADE`）。
+3. **被引用则阻断**：对象被引用（如通道被路线/录像计划引用）→ 后端返回"使用中，请先解绑"，**禁止静默删/级联误删**。
+4. **方式**：配置类可硬删；有历史价值的（事件/报警）不直接删，用状态处置（handled/ignored）或归档。
+5. 成功/失败都要**明确反馈**；禁止 `.catch(()=>{})` 静默吞错（要么提示，要么记录）。
+
+### 6. 状态
+
+- **空态**：无数据时展示引导文案（如"暂无设备，点击右上角添加"），不是空白。
+- **加载态**：`v-loading`；**错误态**：失败要有可读提示并允许重试。
+- 危险操作按钮（删除）用危险色；不可用操作（离线时同步）置灰并给 tooltip 说明。
+
+### 7. 页面文案边界（内部决策不上 UI）
+
+- 页面**只展示对用户"操作/理解当前功能"有用的信息**；**不展示内部范围决策、路线图、未实现说明**（如"本次不做级联""暂不支持 X"这类话术）。
+- 范围与能力边界写进**契约文档**（`CLAUDE.md` 范围契约、§2 设备接入实施计划），不写进页面。
+- 允许出现在页面的提示类文案：操作后果（"删除后不可恢复"）、生效条件（"保存后需重启生效"）、必填/格式校验、空态引导。
+
+### 8. 与 AI 的协作方式（避免"AI 猜列"跑偏）
+
+AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
+
+1. 我先按 §1/§2 规则**草拟**一版列（标注每列层级、排序、删除后果）。
+2. 你只做 **删 / 改 / 挪序** 的判断。
+3. 定稿写进 §5 页面业务矩阵 后**才写前端**。
+4. 永远不让 AI 自己把列定死；凡涉及"露不露某字段"的争议，回到 §1 三层判定。
+
+### 9. 已登记页面一览
+
+见 §5 页面业务矩阵「字段/筛选/能力依赖」各节。新增页面同步在此矩阵登记。
+
+---
+
+## 5. 页面业务矩阵
+
+> 每个业务页「展示哪些字段、筛什么、依赖哪些能力」的唯一登记处。
+> 需要新字段/筛选先去这里登记，再改后端 DTO 与页面。前端禁止临时拼后端不存在的字段。
+>
+> 下列页面均已在菜单规范登记；标注「实现」的为已落地页面，其余未挂组件的菜单项走 PlaceholderPage。字段 / 筛选 / 能力依赖以本节登记为准。
+
+### 页面清单（对应前端 menu.js）
+
+| 业务域 | 页面 | 路由 | 状态 | 主实体 | 涉及表 |
+|---|---|---|---|---|---|
+| 应用 | 电子地图 | /map | **实现（设备打点 + 预览）** | device + device_ext | device / channel / device_ext |
+| 应用 | 报警管理 | /alarm | **实现** | alarm | alarm / event / event_type |
+| 应用 | 事件中心 | /events | **实现** | event | event / event_type / event_subscription |
+| 接入 | 设备接入 | /devices | **实现** | device | device / access_binding / channel / device_ext / channel_ext / dict |
+| 接入 | 国标配置 | /gbConfig | 实现 | gb_sip_config | gb_sip_config |
+| 媒体 | 媒体节点 | /mediaServer | **实现（自注册展示）** | media_server | media_server |
+| 媒体 | 媒体会话 | /mediaSession | **实现（活动会话排障）** | stream session | 内存会话 |
+| 存储 | 基础设施 | /infra | **实现（配置页）** | config.yaml（mysql/redis）/ object_store_config / mqtt_config | config.yaml（mysql/redis）/ object_store_config / mqtt_config |
+| 存储 | 存储节点 | /storageNode | **实现（自注册展示）** | storage_node | storage_node |
+| 存储 | 录制计划 | /recordPlan | **实现（设备维度连续录制）** | device + record_plan | record_plan / record_plan_channel |
+| 存储 | 云端录像 | /cloudRecord | **实现（按通道按天时间轴回放）** | channel + cloud_record | cloud_record |
+| 组织 | 行政区划 | /region | **实现（C 切片）** | region | region / catalog / region_code_mapping |
+| 组织 | 业务分组 | /group | **实现（C 切片）** | group | group / catalog |
+| 运维 | 接入鉴权 | /accessToken | **实现** | access_token | access_token |
+| 运维 | 数据字典 | /dict | **实现** | dict | dict_type / dict_item |
+| 用户 | 用户列表 | /user | **实现** | user | user / role |
+| 用户 | 角色管理 | /role | **实现** | role | role / user |
+
+> **已移除的菜单（不再迁回）**：分屏监控 `/live`、插件管理 `/plugins`、资源监控 `/dashboard`、历史日志 `/operations/historyLog`、实时日志 `/operations/realLog`、系统配置一级（数据字典并入运维管理）。登录后落地页为 `/devices`。
+
+### 字段 / 筛选 / 能力依赖
+
+> 每个页面实现时在此补充：列表展示列、可筛字段、行内操作、依赖的通道能力项（见 B 切片 `protocol_operation` / `capability`）。
+
+#### /gbConfig 国标 SIP 配置（切片 G，实现）
+
+单行配置（`zws_gb_sip_config` id=1），表单页，**不涉及级联**（本次明确不做上级/下级平台级联）。
+
+- 字段：本机对外 IP / SIP 端口 / 国标域 / 平台国标编号 / 注册密码（留空不改）/ SIP 传输(UDP/TCP) / RTP 传输(UDP/TCP) / 订阅告警 / 预注册。
+- 保存后**需重启服务生效**（SIP 服务器在启动时读库装配）。
+- 接口：`GET /api/v1/gb-config`、`PUT /api/v1/gb-config`（密码不回填，留空表示不修改）。
+
+#### /devices 设备接入（第 2 批）
+
+单页两态：设备列表 ↔ 该设备通道列表（页头返回），不新开菜单。
+
+**设备列表态**
+
+- 筛选：关键字（名称 / 国标编号 / 内码）、协议（gb28181 / onvif）、在线状态（online / offline）、设备类型（字典 `device_type`）。
+- 列表列：设备名称 / 厂商（字典 `manufacturer`）/ 型号 / 设备类型（字典 `device_type`）/ 协议（圆点+文字）/ 接入标识（GB 国标编号；ONVIF `IP:端口`；非国标不展示国标码）/ 状态（在线、离线）/ 通道数 / 最近心跳 / 订阅。
+- 行内操作：同步（GB/ONVIF；GB 离线禁用；ONVIF 同步即主动连接、发现 profile 落通道，离线也可点）、通道、编辑、删除（二次确认含级联说明）。
+- 顶部：添加设备（两步向导）、刷新。
+- 说明：ONVIF 设备由后台每 15s 扫描启用设备自动连接/发现通道；同步 / 订阅 / 心跳统计依赖真机协议（订阅交互见下「设备订阅开关」）。
+
+**添加设备（两步向导）**
+
+- 第 1 步：协议（GB28181 / ONVIF，卡片选择）、设备名称、厂商（字典）、设备类型（字典）。
+- 第 2 步 GB28181：国标编号（20 位，必填、唯一）、注册密码（可空用平台默认）、字符集（GB2312 / UTF-8）、流媒体节点（暂 auto，批次 5）。
+- 第 2 步 ONVIF：IP（必填）、端口（默认 80）、用户名、密码；`IP:端口` 唯一。
+- GB 第 2 步顶部展示上级平台接入提示（读 `zws_gb_sip_config`）。
+
+**编辑设备（右侧抽屉）**
+
+- 基本信息：设备名称、设备类型（字典）、厂商（字典）、型号、序列号、启用开关。
+- 接入信息（只读）：协议、编号/地址。
+- 扩展信息：安装位置、经度、纬度、坐标系（字典 `coordinate_system`）、地图选点（OpenLayers，WGS84 回填）、备注、标签。
+- 通道列表（内联编辑）：通道名称、通道类型（字典 `channel_type`）、监视方位（GB 方位枚举）、kind、状态、编码。
+- 提示：设备经纬度保存后同步到该设备全部通道（后续批次落地）。
+
+**通道列表态**
+
+- 列：通道号（物理通道号）/ 名称 / 通道类型（字典）/ 监视方位 / 状态 / 编码；ONVIF 设备另有「码流」列。
+- 归一化：**一个物理视频源 = 一个通道**；ONVIF 主/子/第三码流不再是多行通道，而是该通道的码流（`zws_stream_profile.role`）。默认通道名 `<设备名称>_channel_<物理通道号>`。
+- 码流列（ONVIF）：下拉选择主码流 / 子码流 / 第三码流（选项来自通道 profiles，带分辨率），选择结果用于该行「播放」；不同码流各自独立起流/播放地址。
+- 操作：编辑名称·类型·方位（批次 2）；**播放**（视频通道）：**弹窗播放**（Jessibuca，纯播放，不带云台/预置位）。
+  - GB28181：SIP INVITE → ZMS 收流；
+  - ONVIF：按所选码流的 profileToken → GetStreamURI（含设备凭据）→ ZMS `proxy/add` 拉流代理，统一返回 flv/ws-flv/hls/rtsp 地址；停止即删除代理。
+  - 接口：`POST /api/v1/channels/:id/live/start|stop`，body 可选 `{"role":"main|sub|third"}`（缺省主码流）；`GET /api/v1/devices/:id/channels` 每行回带 `profiles`。
+- 能力依赖：预览 / 事件订阅 / 云台 / 预置位由协议矩阵提供；**云台与预置位仅客户端播放器使用，web 不展示**。
+
+**依赖字典**：`device_type`、`channel_type`、`coordinate_system`、`manufacturer`（只读接口 `GET /api/v1/dict/items`）。
+
+#### 设备订阅开关（批次 3/4，已实现）
+
+设备列表新增「订阅」列，按协议渲染开关（数据落 `zws_event_subscription`，见 ER §2.6）：
+
+- GB28181：目录 `catalog`、位置 `mobile_position`、报警 `alarm` 三个开关。
+- ONVIF：事件 `event` 一个开关。
+- 开关态来自后端订阅状态；**设备离线时禁用**（需在线才能订阅）。
+- 勾选 → 后端 `SubscribeEvents` 并写回 `status=active`；取消 → `UnsubscribeEvents`，`status` 置 ended。
+- 失败不改勾选态，提示后端 `last_error`。
+- 设备上线后，`enabled=1` 的 kind 自动重订；到期前自动刷新（周期见 `cycle_sec`）。
+- 接口（规划）：`GET /api/v1/devices/:id/subscriptions`、`PUT /api/v1/devices/:id/subscriptions/:kind`（body `{enabled}`）。
+
+#### /events 事件中心（批次 3/4，交互约定见 §4 前端交互规范）
+
+- 列表列：发生时间 / 设备名 / 通道名 / 事件类型（`event_type.name`）/ 级别 / 状态。**不设"来源"列**（设备+通道已表明来源）。
+- **设备、通道展示可读名称（后端 `deviceName/channelName`），不展示内码。**
+- 排序：默认最新在前；提供"正排 / 倒排"切换。
+- 筛选：时间范围、设备、通道、事件类型、级别、状态。
+- 行内：查看详情（raw_json、bbox、图片——排障信息进折叠区，不进主表）。
+- 数据源：`zws_event` join `zws_event_type`。
+
+#### /alarm 报警管理（批次 3/4，交互约定见 §4 前端交互规范）
+
+- 列表列：报警时间 / 设备名 / 通道名 / 报警类型 / 级别 / 处置状态 / 处置人。
+- **设备、通道展示可读名称（后端 `deviceName/channelName`），不展示内码。**
+- 筛选：时间范围、设备、通道、级别、处置状态。
+- 行内：处置（标记 handled/ignored，填处理人/备注）。
+- 数据源：`zws_alarm`（`zws_event` 中 `alarm_eligible` 事件的投影）。
+
+#### /mediaServer 媒体节点 与 /storageNode 存储节点（E 切片，自注册展示）
+
+> ZMS（媒体）与 ZCS（存储）通过 **hook 启动注册 + 心跳** 自动 upsert 入库；页面**只做改名 + 查看状态**，不提供启停/增删/远程控制。
+> hook 入口为公开的 `POST /index/hook/:event`（无鉴权）；ZMS 用 `on_server_started/keepalive`，ZCS 用 `on_storage_started/keepalive`。
+> 在线态：心跳刷新 `online=1`；后台巡检 `last_hb` 超窗口（90s）置离线。
+
+**/mediaServer 媒体节点**
+
+- 列表列：节点名称（可改名）/ IP / HTTP端口 / RTSP端口 / RTMP端口 / 状态（在线·离线）/ 最近心跳 / 版本。
+- 行操作：改名（就地编辑 + 保存）。顶部：刷新。
+- 不展示：`id`、`secret`、`hook_index` 等系统/敏感层。
+- 空态：「暂无媒体节点，启动 ZMS 并配置 hook 后自动注册」。
+- 接口：`GET /api/v1/media-servers`、`PUT /api/v1/media-servers/:id`（body `{name}`）。
+
+**/storageNode 存储节点**（存储管理下，`基础设施` 之后）
+
+- 列表列：节点名称（可改名）/ IP / HTTP端口 / 回放RTSP端口 / 容量(已用/总 GB) / 槽位(空闲/总) / 状态 / 最近心跳 / 版本。
+- 行操作：改名（就地编辑 + 保存）。顶部：刷新。
+- 空态：「暂无存储节点，启动 ZCS 并配置 hook 后自动注册」。
+- 接口：`GET /api/v1/storage-nodes`、`PUT /api/v1/storage-nodes/:id`（body `{name}`）。
+
+#### /infra 基础设施（切片 G，配置页）
+
+四个页签：MySQL / Redis / 对象存储 / 消息队列（MQTT）。对象存储与 MQTT 为入库单行配置（`id=1`）；MySQL / Redis 为部署配置（`configs/config.yaml`），页面保存写回配置文件、**重启后生效**。页面只做**配置编辑 + 状态检查**；存储节点与媒体节点的运行状态在 `/storageNode`、`/mediaServer`，本页不重复展示。
+
+**页面版式（四个页签统一）**
+
+- 页签顶部状态行：状态点（在线·绿 / 离线·红 / 未启用·灰 / 待重启·黄）+ 状态文字 + 地址摘要 + 失败原因（灰字）+「刷新」。
+- 表单两列分组（短字段并排），底部「保存 / 重置」，不在页面重复写操作说明；MySQL/Redis 保存后仅以页级提示出现一次「重启服务后生效」。
+
+**MySQL**（`configs/config.yaml` → `mysql` 段）
+
+- 字段：Host / Port / User / Password（留空不改）/ Database / Charset / MaxIdleConns / MaxOpenConns。
+- 必填：Host、Port、User、Database；Charset 缺省 `utf8mb4`。
+- 状态：运行时连接 `Ping`（成功=在线，失败回显错误）。
+- 接口：`GET /api/v1/infra/database`（MySQL+Redis 配置与状态）、`PUT /api/v1/infra/mysql`。
+
+**Redis**（`configs/config.yaml` → `redis` 段）
+
+- 字段：Host / Port / Password（留空不改）/ Database / PoolSize。
+- 必填：Host、Port；Host 为空视为未配置，状态显示「未配置」。
+- 状态：按已保存配置做 RESP `PING`（支持 `AUTH` / `SELECT`），回显错误。
+- 接口：`PUT /api/v1/infra/redis`。
+- 保存 MySQL/Redis 后页面提示「需重启服务生效」（服务内存标记，重新进入页面仍提示直到重启）。
+
+**对象存储**（`zws_object_store_config`）
+
+- 字段：启用 / 驱动（noop、minio、s3）/ Endpoint / Region / Bucket / AccessKey / SecretKey（留空不改）/ HTTPS / PathStyle / 公网前缀。
+- 启用且驱动非 noop 时：Endpoint、Bucket、AccessKey 必填。
+- 状态行：启用后对已保存配置的 Endpoint 做 TCP 端口探测（`useSSL` 缺省端口 443 / 否则 80；不校验凭据），结果显示在页签顶部状态行。
+- 接口：`GET /api/v1/infra/object-store`、`PUT /api/v1/infra/object-store`、`POST /api/v1/infra/object-store/check`。
+
+**消息队列（MQTT）**（`zws_mqtt_config`）
+
+- 字段：启用 / Broker / ClientID 前缀 / 用户名 / 密码（留空不改）/ Topic 前缀 / QoS(0-2) / KeepAlive 秒 / TLS 与证书路径（CA、客户端证书、客户端私钥）。
+- 启用时 Broker 必填；QoS 0-2；KeepAlive ≥ 5。
+- 状态行：启用后对已保存配置的 Broker 做 TCP 端口探测（`tcp://` 缺省 1883，`ssl://` 缺省 8883；不校验凭据）。
+- 接口：`GET /api/v1/infra/mqtt`、`PUT /api/v1/infra/mqtt`、`POST /api/v1/infra/mqtt/check`。
+
+#### 弹窗播放器（web，纯播放）与 /mediaSession 媒体会话
+
+> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。通用播放组件 `components/player/Jessibuca.vue`，引擎 **Jessibuca**（HTTP-FLV 走 MSE；WS-FLV 走 wasm），沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
+> 取流链路：`POST /api/v1/channels/:id/live/start` → 选在线媒体节点→`rtp/open`→SIP INVITE→返回 `urls`（`flv/hls/rtsp/whep/ws`）。URL 规则：`http://<节点IP>:<httpPort>/live/<设备内码>_<通道内码>.flv`。关闭弹窗 → `POST /api/v1/channels/:id/live/stop`（BYE + 关 RTP + 关流）。
+> 依赖：在线媒体节点（ZMS）、GB28181 设备在线、`gb_sip_config` 已配置。
+
+- 组件：`PlayerDialog.vue`（el-dialog 封装）供所有入口复用：通道列表、媒体会话页。
+- 弹窗头：LIVE/IDLE 状态 + 通道名 + 码率；播放区 16:9，加载/错误/重试态。
+
+**/mediaSession 媒体会话（排障）**
+
+- 列：设备/通道（可读名）/ 流标识 `app/stream` / 媒体节点（名 + IP:HTTP端口）/ 状态 / 开始时间 / 播放地址(HTTP-FLV)。
+- 行操作：播放（弹窗）、复制播放地址、停止。
+- 数据源：预览服务内存中的活动会话（`GET /api/v1/media-sessions`）；空态「当前没有活动会话」。
+
+#### /recordPlan 录制计划（E 切片，设备维度连续录制，实现）
+
+> 交互按**设备**（不是通道）：一台设备一条录制配置，对其**全部视频通道连续录制**（无时段），保留天数由 ZCS 全局配置决定。
+> 开启录制链路：对设备每个视频通道，先把 GB 流常驻推入 ZMS（复用预览 `live/start`），再 `ZCS zstorage/record/start?channel=<设备内码>_<通道内码>&url=<ZMS RTSP>`。后台看护器（20s）按 ZCS `record/list` 对齐任务并回写录像状态，断流补推、ZCS 重启重下 start。
+
+- 顶部：搜索（设备名/编号）、状态筛选（全部/录制中/已停止/未添加）、批量开启/停止、刷新。
+- 列表列：展开 │ 设备名称 │ 设备编号 │ 在线 │ 通道数 │ **录像状态**（`录制中 N/M` / `已停止` / `未添加`）│ 操作。
+- 行操作：未添加 → `开启录制`；已添加 → `查看录像`（跳 `/cloudRecord?deviceId=`）+ `停止录制`。
+- 展开行：该设备各视频通道的 `通道名 / 流标识 / 通道在线 / 录像状态`。**未开启录制也列出**（录像状态=`未录制`，流标识为 `<设备内码>_<通道内码>`，与开启后一致）；已开启时以录制计划通道为准。
+- 数据源：`GET /api/v1/record/plans`（总览）、`GET /api/v1/record/plans/:deviceId/channels`（展开）、`POST .../enable|disable`。
+
+#### /cloudRecord 云端录像（E 切片，按通道 + 按天时间轴回放，实现）
+
+> 不放大列表：选设备→通道→某一天，画**24h 时间轴**（蓝块=有录像）+ **当日片段小列表**；点片段/块一律**弹窗播放**，复用 `PlayerDialog`（Jessibuca）。
+> 回放直连 ZCS HTTP-FLV：`<playBase>_<slot>.flv?start=0&end=<段时长ms>`，其中 `playBase=http://<ZCS>:<httpPort>/playback/<设备内码>_<通道内码>`。ZCS 无会话内 seek，换片段即换 url 重播（同 zplayer）。
+
+- 顶部：设备下拉、通道下拉（仅 video_sensor）、日期选择 + 快捷「今天/昨天/前天」。
+- 主体：24h 轨道（每 6 小时刻度，录像片段着色块，hover 显示时间范围）+ 当日片段列表（时间范围/时长/大小/播放）。
+- 保留天数说明：由 ZCS 存储节点全局配置决定，本页不单独设置。
+- 数据源：`GET /api/v1/cloud-records?channelId=&start=&end=`（查 `zws_cloud_record`，按 `channel_id+start_ms` 索引）；片段由 ZCS `on_record_ps` 封口回调登记（`POST /index/hook/on_record_ps`）。
+- 空态：`请选择设备与通道`、`该日暂无录像`。
+
+#### /region 行政区划 与 /group 业务分组（C 切片，实现）
+
+> 单页两栏：左 = 自关联目录树（懒加载），右 = 所选节点下**已挂载设备**列表。归属唯一事实源为 `zws_catalog`（target_type=device）。
+> 两页共用组件 `frontend/src/views/org/CatalogPage.vue`（`kind=region|group`），差异仅：区划额外有「一键建树」「编码映射」。
+
+**目录树（左栏）**
+
+- 懒加载（`GET /regions|/groups/children?parentId=`）；节点显示：名称 · 编码 · 挂载设备数（角标）。
+- 操作：新建根节点 / 新建子节点 / 编辑 / 删除（均针对当前选中节点）。
+  - 新建/编辑字段：编码（必填，表内唯一）、名称（必填）、排序。
+  - 删除：二次确认含「下级节点一并删除；仅解除设备挂载，不删除设备」。删除区划节点时 catalog 挂载与编码映射由外键级联清除。
+
+**节点下设备（右栏）**
+
+- 面包屑：当前节点路径（按 parentId 回溯）。
+- 筛选：关键字（名称/国标编号）、协议（gb28181/onvif）、在线状态。
+- 列表列：设备名称 / 厂商（字典 `manufacturer`）/ 协议 / 设备类型（字典 `device_type`）/ 状态（在线·离线）/ 通道数 / 最近心跳。**不展示内码、DB id**。
+- 行操作/顶部：**添加设备**（弹窗多选未挂载设备 → 挂载）、**移除设备**（选中行 → 解除挂载，不删设备）、刷新。
+- 空态：未选节点「请选择左侧节点」；已选无设备「该节点暂无设备，点击右上角添加」。
+
+**区划专属**
+
+- 一键建树：省/市/区县三级联选（`GET /regions/civil-codes?parent=`），确认后按区划编码自动补齐上级链路（已存在跳过，`POST /regions/from-civil-code`）。
+- 编码映射：维护「区划编码 → 对外 20 位国标码」（`GET/PUT /api/v1/regions/code-mappings`、`DELETE /regions/code-mappings/:id`）。本期仅落配置，供未来级联；页面不写级联范围说明。
+
+**接口**
+
+- 通用：`GET /{regions|groups}/children`、`POST /{regions|groups}`、`PUT/DELETE /{regions|groups}/:id`、
+  `GET /{regions|groups}/:id/devices`（分页）、`POST/DELETE /{regions|groups}/:id/devices`（挂载/解除，body `{deviceIds}`）。
+- 区划专属：`POST /regions/from-civil-code`、`GET /regions/civil-codes`、`GET/PUT /regions/code-mappings`、`DELETE /regions/code-mappings/:id`。
+- 删除设备时的 catalog 清理：`DeviceRepository.DeleteDevice` 事务内删除 `target_type=device` 及其通道的 `target_type=channel` 行（target 多态无外键，须应用层清理）。
+
+#### /user 用户列表（切片 G，实现）
+
+- 列表列：用户名 / 昵称 / 角色 / 状态（启用·禁用）/ 最后登录。**不展示 DB id、create_time/update_time**。
+- 排序：id 升序；分页默认 15（10/15/20/50）。
+- 筛选：关键字（用户名 / 昵称）、角色、状态；切换筛选回第 1 页。
+- 顶部：添加用户、刷新。
+- 行操作：编辑（昵称 / 角色 / 启用）、重置密码、删除（二次确认带用户名；**内置管理员与当前登录用户不可删除/禁用**）。
+- 新增弹窗：用户名（3–32 位，字母数字 `._-`，唯一）、初始密码（≥6）、昵称、角色、启用。
+- 接口：`GET /api/v1/users`（`page/count/query/roleId/status`）、`POST /api/v1/users`、`PUT /api/v1/users/:id`、`PUT /api/v1/users/:id/password`、`DELETE /api/v1/users/:id`。
+
+#### /role 角色管理（切片 G，实现）
+
+- 列表列：角色名称（内置角色带「系统」标记）/ 菜单权限（一级菜单名 tag，`*` 显示全部）/ 用户数。**不展示 DB id、时间列**。
+- 顶部：添加角色、刷新。
+- 行操作：编辑（名称 + 一级菜单勾选；**内置管理员角色权限固定不可改**）、删除（内置不可删；**仍有用户引用时阻断**并提示用户数）。
+- 权限码：与 `layout/menu.js` 一级菜单 `id` 对齐（app/access/media/storage/org/ops/user）；全选存 `*`。
+- 生效方式：保存后，相关用户**重新登录**即按新权限渲染侧栏。
+- 接口：`GET /api/v1/roles`、`GET /api/v1/roles/menus`（可勾选菜单定义）、`POST /api/v1/roles`、`PUT /api/v1/roles/:id`、`DELETE /api/v1/roles/:id`。
+
+#### /accessToken 接入鉴权（切片 G，实现）
+
+- 列表列：名称 / Token（**掩码**，如 `abcd****wxyz`）/ 状态（启用·停用）/ 备注。**Token 原文不在列表展示**（敏感层）。
+- 顶部：添加接入密钥、刷新。
+- 行操作：启用 / 停用、重置（换发新 Token，二次确认，成功后弹窗展示完整串**仅此一次**）、编辑（名称 / 备注 / 启用）、删除（二次确认）。
+- 新增弹窗：名称（必填）、Token（留空自动生成 32 位十六进制）、备注、启用；保存成功后弹窗展示完整 Token。
+- 接口：`GET /api/v1/access-tokens`、`POST /api/v1/access-tokens`、`PUT /api/v1/access-tokens/:id`、`PUT /api/v1/access-tokens/:id/enabled`、`POST /api/v1/access-tokens/:id/reset`、`DELETE /api/v1/access-tokens/:id`。
+
+#### /map 电子地图（应用管理，实现）
+
+> OpenLayers 实现（与 `components/map/MapPicker.vue` 同栈，禁止各页各写地图）。底图为**高德 XYZ 瓦片（免 key）**，坐标系 GCJ02；设备坐标按 WGS84 存储，展示前 `wgs84→gcj02` 纠偏。
+> 数据来源：`GET /api/v1/map/devices`（device ⋈ device_ext 中有经纬度的设备：id/名称/编号/类型/在线/经纬度/地址/通道数）。
+
+- 布局：全屏地图 + 左上工具条（搜索名称/编号、只看在线、刷新、已定位/显示计数）+ 左下在线/离线图例 + 右上设备信息卡。
+- 交互：有经纬度的设备按在线(绿)/离线(灰)打点；点击标记弹出信息卡（名称/编号/类型/地址/通道数/状态），操作 **预览**（取该设备首个视频通道，弹窗复用 `PlayerDialog`）与 **定位**；加载后自动缩放到全部标记范围。
+- 空态：无定位设备时地图为空，工具栏计数显示 0（不额外弹提示）。
+- 说明：设备经纬度在「设备接入」新增/编辑的地图选点回填后即可在地图显示。
+
+---
+
