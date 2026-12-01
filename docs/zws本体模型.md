@@ -602,6 +602,14 @@ erDiagram
 - 订阅状态表 `zws_event_subscription.protocol` 与能力矩阵目前只覆盖 GB/ONVIF；新协议需补种子与前端能力展示。
 - 预览会话结构体含 GB/ONVIF 专属字段（`gbDeviceID/profileToken/proxyKey`）；收敛到驱动后应改为驱动侧会话对象。
 
+**客户端 API 契约（zplayer-base 桌面客户端）**
+- **事实源**：`api/openapi.json`（只覆盖客户端需要的面，与管理后台 API 隔离）；`api/examples/*.json` 为 golden；生成器 `api/gen/gen.mjs`（Node，无依赖）。
+- **生成物**（入库、禁止手改）：服务端 `internal/interfaces/http/clientapi/types_gen.go`；客户端 `zplayer-base/src/platform/api/zws_models.h`、`zws_endpoints.h`。改动流程：改 `openapi.json` → `make api` → 同步 examples → `make api-check`（进入 `verify-local`，漂移即失败）。
+- **命名空间**：`/api/v1/client/*`（登录/登出仍用 `/api/v1/auth/*`）。鉴权统一 `Authorization: Bearer <token>`；登录 `POST /auth/login` 明文密码（bcrypt，生产必须 HTTPS）。
+- **接口面**：统一目录懒加载 `GET /client/catalog/children`（region/group/device/channel，节点 id 带 `r:/g:/d:/c:` 前缀，通道带 `capabilities`）；直播 `POST /client/channels/{id}/live/start|heartbeat|stop`（`StreamResult.urls` map）；云台 `POST .../ptz`；预置位 `GET/POST .../presets`、`POST .../presets/{pid}/goto`、`DELETE .../presets/{pid}`；云端回放 `GET .../playback/segments`、`POST .../playback/start|stop`（服务端生成回放地址，封装 ZCS 细节）。
+- **交互铁律**：**双击/选择通道起播只出画面，不调用任何云台/预置位接口**；云台与预置位只在用户显式打开云台面板或点击按钮时按需拉取，失败静默降级（面板置灰/轻提示），不得打断播放。通道是否支持云台以 `capabilities` 是否含 `ptz` 为准（GB 取 `channel_ext.ptz_type>0`，ONVIF 取 profile 的 PTZ 配置）。
+- **协议分发**：`application/control` 按 `binding.protocol` 分发——GB 复用 `access.Service` 的 SIP 控制方法，ONVIF 经 `onvif.Service`（本轮补齐 `Client`/`onvifdrv` 的 PTZ/预置位透传）。尚未把 PTZ 收进 `channeldrv.Driver`（留待插件化收敛时一并做）。
+
 **国标级联（上级/下级平台）实施建议**
 - 边界：**本期不做**，不改变现有“设备接入”协议驱动结构；级联是平台间信令，单独成批。
 - 表（落实时按 SSOT 三处同步，建议 G 切片，独立表 `zws_gb_platform`）：方向（上级/下级）、平台国标 ID/域/IP/端口、本地身份 ID、鉴权账号密码、传输（UDP/TCP）、注册周期与心跳、状态与最近心跳时间、启停开关。

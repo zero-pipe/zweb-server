@@ -15,6 +15,7 @@
 - **C 目录与归属**：行政区划 / 业务分组（自关联树）+ 目录挂载 `zws_catalog`（多态，target_type=device/channel）+ 设备-区域挂载（增删随设备级联清理）+ 一键建树（内嵌 civilcode）/ 区划编码映射；`/region`、`/group` 页
 - **C+ 目录体验改造与级联地基**：统一 20 位国标码解析模块 `domain/gbcode`；业务分组码=20 位国标节点码（根 215 / 子 216，自动生成）；区划码校验（2/4/6/8 级联）；节点移动（同树、防环）；GB 目录上报字段落 `channel_ext`（civil_code/gb_parent_id/gb_business_group）+ 可开关自动按区划挂载（`gb_sip_config.auto_mount_catalog`）；无码设备自动分配国标码（`zws_gb_code_seq` 原子取号）；`/catalog/preview` 国标目录预览；前端「名称优先、编码折叠」+ 移动/预览交互。**未做**真实级联信令（注册/目录推送）
 - **前端复用模块**：播放器升级为全局单例插件 `this.$player.open/openUrl`（单弹窗、浅色加载态持续到首帧、换通道/换地址重建播放引擎）；电子地图画布抽为可复用 `components/map/MapCanvas.vue`，`/map` 只做编排
+- **客户端 API 契约（zplayer-base 桌面客户端）**：`api/openapi.json` 为 SSOT（`make api` 生成 Go/C++ 类型与路径常量，`make api-check` 防漂移，已进 `verify-local`）；`/api/v1/client/*`（统一目录树 / 直播 / 云台 / 预置位 / 云端回放）；服务端 PTZ 按协议分发（GB 复用 access，ONVIF 补透传）；客户端已改按契约对接。**铁律：双击通道只播放，云台/预置位仅用户手动触发**（详见 `docs/zws本体模型.md` §2 客户端 API 契约）
 
 **后续规划（未开始）**：国标级联（上级/下级平台注册与目录推送，协议库已带 `cascade.Client`）+ 设备接入插件化（收敛 `preview.create`/`access` 的协议分支到 `channeldrv.Registry`，见 `docs/zws本体模型.md` §2「扩展点与后续规划」）
 

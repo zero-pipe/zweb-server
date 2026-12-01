@@ -225,7 +225,7 @@ func (s *Service) channelNodeFrom(ch *channel.Channel, dev *device.Device) *Node
 		DeviceID:    ch.DeviceID,
 		GBCode:      ch.GBCode,
 		ChannelCode: ch.InternalCode,
-		Capabilities: s.capabilities(ch.ID),
+		Capabilities: s.capabilities(ch),
 	}
 	if dev != nil {
 		n.DeviceCode = dev.InternalCode
@@ -247,21 +247,31 @@ func (s *Service) channelNode(channelID int64, deviceCode string) *Node {
 	return n
 }
 
-// capabilities 读取通道能力（play 恒有；ptz/preset 以能力表为准）。
-func (s *Service) capabilities(channelID int64) []string {
+// capabilities 读取通道能力（play 恒有；ptz/preset 以能力表 + 扩展 PTZType 为准）。
+func (s *Service) capabilities(ch *channel.Channel) []string {
 	out := []string{"play"}
-	caps, err := s.channels.ListCapabilities(channelID)
-	if err != nil {
-		return out
+	seen := map[string]bool{"play": true}
+	add := func(op string) {
+		if op == "" || seen[op] {
+			return
+		}
+		seen[op] = true
+		out = append(out, op)
 	}
-	for _, c := range caps {
-		if c == nil || !c.Supported || c.Operation == "" {
-			continue
+	if caps, err := s.channels.ListCapabilities(ch.ID); err == nil {
+		for _, c := range caps {
+			if c == nil || !c.Supported {
+				continue
+			}
+			add(c.Operation)
 		}
-		if c.Operation == "play" {
-			continue
+	}
+	// 国标设备目录里的 PTZType>0 表示支持云台（与 ONVIF profile 落库语义一致）。
+	if !seen["ptz"] {
+		if ext, err := s.channels.GetExt(ch.ID); err == nil && ext != nil && ext.PTZType > 0 {
+			add("ptz")
+			add("preset")
 		}
-		out = append(out, c.Operation)
 	}
 	return out
 }
