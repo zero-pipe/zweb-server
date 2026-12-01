@@ -463,11 +463,19 @@ export default {
   margin: 0 4px;
 }
 
-/* 画面保持原始宽高比：在 16:9 舞台内 letterbox，不拉伸变形 */
-.jessibuca-container ::v-deep video,
-.jessibuca-container ::v-deep canvas {
+/* MSE 视频层：铺满容器并用 contain 保持宽高比（引擎会把 video 尺寸设成容器尺寸）。
+   注意：canvas 不能设 width/height——wasm(WS-FLV) 路径下 jessibuca 保留画布原始帧尺寸，
+   靠自己算 scale + left/top 把画面缩放/居中到容器。若在这里强制 100%，会被二次缩放，
+   表现为“画面只缩在左上角”（约 1/4 大小，且偏移后被容器裁掉右侧/下方）。 */
+.jessibuca-container ::v-deep video {
   object-fit: contain !important;
   width: 100% !important;
   height: 100% !important;
+}
+
+/* 隐藏 jessibuca 自带加载态（深色圆形转圈 + 文字）：加载/等待统一用外层 PlayerDialog 的浅色动画。
+   引擎用内联 display:flex 显示它，这里用 !important 压掉，避免与浅色动画叠在一起。 */
+.jessibuca-container ::v-deep .jessibuca-loading {
+  display: none !important;
 }
 </style>
