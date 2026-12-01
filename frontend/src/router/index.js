@@ -18,6 +18,9 @@ import Infra from '@/views/infra/index.vue'
 import MapView from '@/views/map/index.vue'
 import Region from '@/views/region/index.vue'
 import Group from '@/views/group/index.vue'
+import UserList from '@/views/user/index.vue'
+import RoleList from '@/views/role/index.vue'
+import AccessToken from '@/views/accessToken/index.vue'
 import { primaryMenus } from '@/layout/menu'
 
 Vue.use(VueRouter)
@@ -37,7 +40,10 @@ const implemented = {
   '/cloudRecord': CloudRecord,
   '/infra': Infra,
   '/region': Region,
-  '/group': Group
+  '/group': Group,
+  '/user': UserList,
+  '/role': RoleList,
+  '/accessToken': AccessToken
 }
 
 // 由菜单规范自动生成业务子路由（二级菜单项 = 一个页面）。
