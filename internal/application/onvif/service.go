@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +76,8 @@ type Client interface {
 	DeviceInformation(ctx context.Context) (*Info, error)
 	// Profiles 读取媒体 profile 列表。
 	Profiles(ctx context.Context) ([]*Profile, error)
+	// StreamURI 取指定 profile 的 RTSP 播放地址（预览/客户端播放器用）。
+	StreamURI(ctx context.Context, profileToken string) (string, error)
 
 	// CreatePullPoint 新建 PullPoint 订阅，返回订阅地址与到期时间。
 	CreatePullPoint(ctx context.Context, termination time.Duration) (ref string, expire time.Time, err error)
@@ -149,6 +152,36 @@ func (s *Service) Sync(ctx context.Context, deviceID int64) (*SyncResult, error)
 	}
 	s.ensureWorker(deviceID)
 	return &SyncResult{DeviceID: deviceID, Channels: n, Online: true}, nil
+}
+
+// StreamURI 取某设备指定 profile 的 RTSP 地址（供预览经媒体节点拉流代理）。
+// 设备若要求 RTSP 鉴权，会把接入凭据嵌入地址（仅供媒体节点内部拉流，不对外暴露）。
+func (s *Service) StreamURI(ctx context.Context, deviceID int64, profileToken string) (string, error) {
+	if strings.TrimSpace(profileToken) == "" {
+		return "", errors.New("缺少 profile token")
+	}
+	_, b, err := s.resolve(deviceID)
+	if err != nil {
+		return "", err
+	}
+	client, err := s.open(ctx, b)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrConnect, err)
+	}
+	uri, err := client.StreamURI(ctx, profileToken)
+	if err != nil {
+		return "", err
+	}
+	user, pass := bindingCredentials(b)
+	if user == "" {
+		return uri, nil
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return uri, nil
+	}
+	u.User = url.UserPassword(user, pass)
+	return u.String(), nil
 }
 
 // Probe 单次探活（心跳）：成功置在线，失败置离线。
@@ -278,13 +311,7 @@ func (s *Service) open(ctx context.Context, b *device.Binding) (Client, error) {
 	if s.factory == nil {
 		return nil, errors.New("ONVIF 客户端未初始化")
 	}
-	var conf struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if strings.TrimSpace(b.ConfigJSON) != "" {
-		_ = json.Unmarshal([]byte(b.ConfigJSON), &conf)
-	}
+	user, pass := bindingCredentials(b)
 	endpoint := strings.TrimSpace(b.ExternalID)
 	if endpoint == "" {
 		endpoint = strings.TrimSpace(b.Endpoint)
@@ -292,7 +319,19 @@ func (s *Service) open(ctx context.Context, b *device.Binding) (Client, error) {
 	if endpoint == "" {
 		return nil, errors.New("接入地址为空")
 	}
-	return s.factory.Open(ctx, endpoint, conf.Username, conf.Password)
+	return s.factory.Open(ctx, endpoint, user, pass)
+}
+
+// bindingCredentials 解析绑定里保存的账号密码。
+func bindingCredentials(b *device.Binding) (string, string) {
+	var conf struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if strings.TrimSpace(b.ConfigJSON) != "" {
+		_ = json.Unmarshal([]byte(b.ConfigJSON), &conf)
+	}
+	return conf.Username, conf.Password
 }
 
 // syncWithClient 用已连接会话做一次完整同步（信息 + profile → 通道/码流/能力）。

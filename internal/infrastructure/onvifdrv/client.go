@@ -71,6 +71,17 @@ func (c *client) Profiles(ctx context.Context) ([]*onvifapp.Profile, error) {
 	return out, nil
 }
 
+func (c *client) StreamURI(ctx context.Context, profileToken string) (string, error) {
+	uri, err := c.c.GetStreamURI(ctx, profileToken)
+	if err != nil {
+		return "", err
+	}
+	if uri == nil || uri.URI == "" {
+		return "", fmt.Errorf("设备未返回取流地址")
+	}
+	return uri.URI, nil
+}
+
 func (c *client) CreatePullPoint(ctx context.Context, termination time.Duration) (string, time.Time, error) {
 	sub, err := c.c.CreatePullPointSubscription(ctx, "", &termination, "")
 	if err != nil {

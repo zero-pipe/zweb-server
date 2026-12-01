@@ -90,6 +90,41 @@ func (c *ZMSClient) CloseStream(ctx context.Context, ip string, httpPort int, se
 	return err
 }
 
+// AddStreamProxy 让 ZMS 以 RTSP 拉流方式代理一路源流（ONVIF 预览用），返回代理 key（删除时用）。
+// ZMS 接口：GET /index/api/proxy/add；rtp_type=0 表示 TCP 拉流；auto_close=1 无人观看自动关流。
+func (c *ZMSClient) AddStreamProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string) (string, error) {
+	q := url.Values{}
+	q.Set("vhost", "__defaultVhost__")
+	q.Set("app", app)
+	q.Set("stream", stream)
+	q.Set("url", sourceURL)
+	q.Set("rtp_type", "0")
+	q.Set("enable_hls", "0")
+	q.Set("enable_mp4", "0")
+	q.Set("enable_audio", "1")
+	q.Set("add_mute_audio", "0")
+	q.Set("auto_close", "1")
+	r, err := c.call(ctx, ip, httpPort, secret, "proxy/add", q)
+	if err != nil {
+		return "", err
+	}
+	var data struct {
+		Key string `json:"key"`
+	}
+	if len(r.Data) > 0 {
+		_ = json.Unmarshal(r.Data, &data)
+	}
+	return data.Key, nil
+}
+
+// DelStreamProxy 按代理 key 删除 RTSP 拉流代理。
+func (c *ZMSClient) DelStreamProxy(ctx context.Context, ip string, httpPort int, secret, key string) error {
+	q := url.Values{}
+	q.Set("key", key)
+	_, err := c.call(ctx, ip, httpPort, secret, "proxy/del", q)
+	return err
+}
+
 // Streams 返回某 app 下当前**有数据在流**（bytesSpeed>0）的流名集合。
 func (c *ZMSClient) Streams(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]bool, error) {
 	q := url.Values{}

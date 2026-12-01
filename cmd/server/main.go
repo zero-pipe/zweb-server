@@ -160,7 +160,7 @@ func main() {
 	if sipMgr != nil {
 		previewInviter = sipMgr
 	}
-	previewSvc := previewapp.NewService(channelRepo, deviceRepo, mediaRepo, previewInviter, mediaClient)
+	previewSvc := previewapp.NewService(channelRepo, deviceRepo, mediaRepo, previewInviter, mediaClient, onvifPreviewAdapter{svc: onvifSvc})
 
 	// 录制：设备维度连续录制（复用预览取流 → ZCS 拉流落 PS）；看护器周期对齐任务与状态。
 	recordSvc := recordapp.NewService(recordRepo, deviceRepo, channelRepo, mediaRepo,

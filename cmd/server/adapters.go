@@ -24,6 +24,15 @@ func (a onvifAccessAdapter) SetEventSubscription(ctx context.Context, deviceID i
 	return a.svc.SetEventSubscription(ctx, deviceID, kind, enabled)
 }
 
+// onvifPreviewAdapter 把 ONVIF 接入服务适配为 preview 所需的取流地址能力。
+type onvifPreviewAdapter struct {
+	svc *onvifapp.Service
+}
+
+func (a onvifPreviewAdapter) StreamURI(ctx context.Context, deviceID int64, profileToken string) (string, error) {
+	return a.svc.StreamURI(ctx, deviceID, profileToken)
+}
+
 // previewLiveAdapter 用预览服务实现录制所需的取流能力：确保 GB 流在 ZMS 上常驻并返回 RTSP。
 type previewLiveAdapter struct {
 	svc *previewapp.Service

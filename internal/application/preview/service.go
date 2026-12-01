@@ -1,9 +1,11 @@
-// Package preview 预览取流编排（GB28181）：选媒体节点→开 RTP→SIP INVITE→返回播放地址；停止则 BYE+关流。
+// Package preview 预览取流编排：GB28181 走「选媒体节点→开 RTP→SIP INVITE」；
+// ONVIF 走「取 RTSP 地址→媒体节点拉流代理」。停止则回收会话与代理。
 // application 只依赖 domain/* 与 gbsip。媒体节点操作经 MediaClient 接口注入（infra 实现）。
 package preview
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,11 +20,14 @@ import (
 )
 
 var (
-	ErrChannelNotFound  = errors.New("通道不存在")
-	ErrNotGBChannel     = errors.New("仅 GB28181 通道支持预览")
-	ErrSIPDisabled      = errors.New("GB28181 SIP 未启用")
-	ErrNoMediaNode      = errors.New("无在线的媒体节点")
-	ErrInternalCodeMiss = errors.New("设备或通道内码缺失")
+	ErrChannelNotFound   = errors.New("通道不存在")
+	ErrNotGBChannel      = errors.New("仅 GB28181 通道支持预览")
+	ErrSIPDisabled       = errors.New("GB28181 SIP 未启用")
+	ErrONVIFDisabled     = errors.New("ONVIF 接入未启用")
+	ErrUnsupportedLive   = errors.New("该接入方式暂不支持预览")
+	ErrNoProfile         = errors.New("通道缺少媒体 profile，请先同步设备")
+	ErrNoMediaNode       = errors.New("无在线的媒体节点")
+	ErrInternalCodeMiss  = errors.New("设备或通道内码缺失")
 )
 
 const liveApp = "live"
@@ -34,6 +39,10 @@ type MediaClient interface {
 	CloseStream(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
 	// Streams 返回某 app 下当前有数据的流名集合（用于录制看护器判断源流是否存活）。
 	Streams(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]bool, error)
+	// AddStreamProxy 让媒体节点以 RTSP 拉流方式代理源流（ONVIF 预览），返回代理 key。
+	AddStreamProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string) (string, error)
+	// DelStreamProxy 按代理 key 删除拉流代理。
+	DelStreamProxy(ctx context.Context, ip string, httpPort int, secret, key string) error
 }
 
 // Inviter SIP 预览能力（gbsip.Manager 实现）。
@@ -41,6 +50,11 @@ type Inviter interface {
 	InvitePlay(deviceID, channelGBID, sdpBody, ssrc, stream, streamMode string) error
 	CloseInvite(stream string) error
 	Domain() string
+}
+
+// ONVIFStreamer ONVIF 取流地址（application/onvif.Service 经 main 适配注入）。
+type ONVIFStreamer interface {
+	StreamURI(ctx context.Context, deviceID int64, profileToken string) (string, error)
 }
 
 // StreamResult 预览结果：流标识 + 各协议播放地址。
@@ -70,6 +84,8 @@ type session struct {
 	node      domainmedia.MediaServer
 	app       string
 	stream    string
+	protocol  string
+	proxyKey  string // ONVIF 拉流代理 key（删除时代理侧使用）
 	deviceID  int64
 	channelID int64
 	createdAt int64
@@ -82,31 +98,29 @@ type Service struct {
 	nodes    domainmedia.Repository
 	inviter  Inviter
 	media    MediaClient
+	onvif    ONVIFStreamer
 
 	seq      atomic.Int64
 	mu       sync.Mutex
 	sessions map[string]*session
 }
 
-func NewService(channels channel.Repository, devices device.Repository, nodes domainmedia.Repository, inviter Inviter, media MediaClient) *Service {
-	return &Service{channels: channels, devices: devices, nodes: nodes, inviter: inviter, media: media, sessions: make(map[string]*session)}
+func NewService(channels channel.Repository, devices device.Repository, nodes domainmedia.Repository, inviter Inviter, media MediaClient, onvif ONVIFStreamer) *Service {
+	return &Service{channels: channels, devices: devices, nodes: nodes, inviter: inviter, media: media, onvif: onvif, sessions: make(map[string]*session)}
 }
 
-// Start 开始预览某通道，返回播放地址。
+// Start 开始预览某通道，按协议取流：GB 走 SIP INVITE，ONVIF 走媒体节点 RTSP 拉流代理。
 func (s *Service) Start(ctx context.Context, channelID int64) (*StreamResult, error) {
 	ch, dev, binding, err := s.resolve(channelID)
 	if err != nil {
 		return nil, err
-	}
-	if s.inviter == nil {
-		return nil, ErrSIPDisabled
 	}
 	app, stream := liveApp, liveStream(dev, ch)
 	if stream == "" {
 		return nil, ErrInternalCodeMiss
 	}
 
-	// 已有会话：直接复用播放地址（避免二次 INVITE）。
+	// 已有会话：直接复用播放地址（避免二次取流）。
 	s.mu.Lock()
 	if sess, ok := s.sessions[stream]; ok {
 		s.mu.Unlock()
@@ -119,27 +133,64 @@ func (s *Service) Start(ctx context.Context, channelID int64) (*StreamResult, er
 		return nil, err
 	}
 
-	port, err := s.media.OpenRTP(ctx, node.IP, node.HTTPPort, node.Secret, app, stream, 0)
-	if err != nil {
-		return nil, fmt.Errorf("开启收流失败: %w", err)
-	}
-	ssrc := gbsip.PlaySSRC(s.inviter.Domain(), int(s.seq.Add(1)))
-	sdp := gbsip.BuildPlaySDP(binding.ExternalID, node.IP, port, ssrc, "UDP")
-	if err := s.inviter.InvitePlay(binding.ExternalID, ch.GBCode, sdp, ssrc, stream, "UDP"); err != nil {
-		_ = s.media.CloseRTP(ctx, node.IP, node.HTTPPort, node.Secret, app, stream)
-		return nil, fmt.Errorf("发起预览失败: %w", err)
+	var proxyKey string
+	switch binding.Protocol {
+	case device.ProtocolGB28181:
+		if s.inviter == nil {
+			return nil, ErrSIPDisabled
+		}
+		if err := s.startGB(ctx, *node, binding, ch, app, stream); err != nil {
+			return nil, err
+		}
+	case device.ProtocolONVIF:
+		if s.onvif == nil {
+			return nil, ErrONVIFDisabled
+		}
+		profileToken, err := s.onvifProfileToken(ch.ID)
+		if err != nil {
+			return nil, err
+		}
+		rtsp, err := s.onvif.StreamURI(ctx, dev.ID, profileToken)
+		if err != nil {
+			return nil, fmt.Errorf("获取取流地址失败: %w", err)
+		}
+		key, err := s.media.AddStreamProxy(ctx, node.IP, node.HTTPPort, node.Secret, app, stream, rtsp)
+		if err != nil {
+			return nil, fmt.Errorf("媒体节点拉流失败: %w", err)
+		}
+		proxyKey = key
+	default:
+		return nil, ErrUnsupportedLive
 	}
 
 	s.mu.Lock()
-	s.sessions[stream] = &session{node: *node, app: app, stream: stream, deviceID: dev.ID, channelID: ch.ID, createdAt: time.Now().UnixMilli()}
+	s.sessions[stream] = &session{
+		node: *node, app: app, stream: stream, protocol: binding.Protocol, proxyKey: proxyKey,
+		deviceID: dev.ID, channelID: ch.ID, createdAt: time.Now().UnixMilli(),
+	}
 	s.mu.Unlock()
 
 	return &StreamResult{Stream: stream, URLs: playURLs(*node, app, stream)}, nil
 }
 
-// Stop 停止预览某通道：BYE + 关 RTP + 关流。
+// startGB GB28181 取流：开 RTP → SIP INVITE。
+func (s *Service) startGB(ctx context.Context, node domainmedia.MediaServer, binding *device.Binding, ch *channel.Channel, app, stream string) error {
+	port, err := s.media.OpenRTP(ctx, node.IP, node.HTTPPort, node.Secret, app, stream, 0)
+	if err != nil {
+		return fmt.Errorf("开启收流失败: %w", err)
+	}
+	ssrc := gbsip.PlaySSRC(s.inviter.Domain(), int(s.seq.Add(1)))
+	sdp := gbsip.BuildPlaySDP(binding.ExternalID, node.IP, port, ssrc, "UDP")
+	if err := s.inviter.InvitePlay(binding.ExternalID, ch.GBCode, sdp, ssrc, stream, "UDP"); err != nil {
+		_ = s.media.CloseRTP(ctx, node.IP, node.HTTPPort, node.Secret, app, stream)
+		return fmt.Errorf("发起预览失败: %w", err)
+	}
+	return nil
+}
+
+// Stop 停止预览某通道：GB 走 BYE+关 RTP；ONVIF 删除拉流代理；随后关流。
 func (s *Service) Stop(ctx context.Context, channelID int64) error {
-	ch, dev, _, err := s.resolve(channelID)
+	ch, dev, binding, err := s.resolve(channelID)
 	if err != nil {
 		return err
 	}
@@ -153,26 +204,61 @@ func (s *Service) Stop(ctx context.Context, channelID int64) error {
 	delete(s.sessions, stream)
 	s.mu.Unlock()
 
+	proto := binding.Protocol
 	node := sess
 	if node == nil {
-		// 会话不在内存（如服务重启）：尽量用在线节点关一次。
+		// 会话不在内存（如服务重启）：尽量用在线节点回收一次。
 		if n, e := s.pickNode(); e == nil {
-			node = &session{node: *n, app: liveApp, stream: stream}
+			node = &session{node: *n, app: liveApp, stream: stream, protocol: proto}
 		}
 	}
 	if node == nil {
 		return nil
 	}
-	if s.inviter != nil {
-		_ = s.inviter.CloseInvite(stream)
-	}
 	app := node.app
 	if app == "" {
 		app = liveApp
 	}
-	_ = s.media.CloseRTP(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, app, stream)
+	switch proto {
+	case device.ProtocolGB28181:
+		if s.inviter != nil {
+			_ = s.inviter.CloseInvite(stream)
+		}
+		_ = s.media.CloseRTP(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, app, stream)
+	case device.ProtocolONVIF:
+		if node.proxyKey != "" {
+			_ = s.media.DelStreamProxy(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, node.proxyKey)
+		}
+	}
 	_ = s.media.CloseStream(ctx, node.node.IP, node.node.HTTPPort, node.node.Secret, app, stream)
 	return nil
+}
+
+// onvifProfileToken 取通道主码流的 profile token（ONVIF 取流与事件归属共用）。
+func (s *Service) onvifProfileToken(channelID int64) (string, error) {
+	profiles, err := s.channels.ListProfiles(channelID)
+	if err != nil {
+		return "", err
+	}
+	var fallback string
+	for _, p := range profiles {
+		var sel struct {
+			ProfileToken string `json:"profileToken"`
+		}
+		if json.Unmarshal([]byte(p.Selector), &sel) != nil || sel.ProfileToken == "" {
+			continue
+		}
+		if p.Role == channel.RoleMain || p.IsDefault {
+			return sel.ProfileToken, nil
+		}
+		if fallback == "" {
+			fallback = sel.ProfileToken
+		}
+	}
+	if fallback == "" {
+		return "", ErrNoProfile
+	}
+	return fallback, nil
 }
 
 // ListSessions 当前活动媒体会话（排障用）。先取快照再补名称，避免持锁查库。
@@ -215,8 +301,8 @@ func (s *Service) resolve(channelID int64) (*channel.Channel, *device.Device, *d
 		return nil, nil, nil, ErrChannelNotFound
 	}
 	b, err := s.devices.GetBindingByDevice(dev.ID)
-	if err != nil || b == nil || b.Protocol != device.ProtocolGB28181 {
-		return nil, nil, nil, ErrNotGBChannel
+	if err != nil || b == nil {
+		return nil, nil, nil, ErrUnsupportedLive
 	}
 	return ch, dev, b, nil
 }
