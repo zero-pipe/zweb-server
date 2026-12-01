@@ -57,10 +57,12 @@ function localClock() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-// 实时预览统一走 WS-FLV（wasm 解码，绕开 MSE 缓冲/僵尸问题，换地址直接重建）。
-// HTTP-FLV 实时预览已下线；点播/回放（云端录像，ZCS）另行处理，不在此处。
+// 实时预览统一走 HTTP-FLV（MSE 原生解码）。实测同一条流 HTTP-FLV 稳定满帧(15fps)，
+// 而 ZMS 的 WS-FLV 输出只发连接瞬间的缓存 GOP 后即断流（zmedia-server 的 ws 侧 bug），
+// 导致浏览器画面每 ~10 秒(心跳重连)才跳一帧。故只保留 HTTP-FLV；WS-FLV 已下线。
+// 点播/回放（云端录像，ZCS）另行处理，不在此处。
 function pickLiveUrl(urls) {
-  return (urls && urls.ws) || ''
+  return (urls && urls.flv) || ''
 }
 
 export default {

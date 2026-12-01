@@ -65,8 +65,8 @@ export default {
     if (this.videoUrl) {
       this.$nextTick(() => { if (this.videoUrl) this.play(this.videoUrl) })
     }
-    // 容器尺寸变化（弹窗打开动画、宽高比布局、全屏切换、窗口缩放）时同步重算画布尺寸，
-    // 解决 wasm(WS-FLV) 画布在布局稳定前计算导致画面缩在角落的问题。
+    // 容器尺寸变化（弹窗打开动画、宽高比布局、全屏切换、窗口缩放）时同步重算画面尺寸，
+    // 解决画布在布局稳定前计算导致画面缩在角落的问题。
     if (typeof ResizeObserver !== 'undefined' && this.$refs.container) {
       this._ro = new ResizeObserver(() => this.scheduleResize())
       this._ro.observe(this.$refs.container)
@@ -93,9 +93,6 @@ export default {
     isLiveFlvUrl(url) {
       return !!url && /\.flv(\?|$|#)/i.test(url)
     },
-    isWsFlvUrl(url) {
-      return !!url && /^wss?:\/\//i.test(url) && this.isLiveFlvUrl(url)
-    },
     create(url) {
       if (!this.$refs.container) {
         console.warn('Jessibuca -> container not ready')
@@ -109,19 +106,17 @@ export default {
         this.$refs.container.removeAttribute('data-jessibuca')
       }
       const isFlv = this.isLiveFlvUrl(url)
-      const isWsFlv = this.isWsFlvUrl(url)
+      // 实时预览统一走 HTTP-FLV（MSE 原生解码）。WS-FLV(wasm) 已下线：ZMS 的 ws 输出有 bug，只发连接瞬间缓存 GOP。
       // 网页端统一屏蔽音频：不解码音轨、始终静音。音频只在 Qt 客户端播放。
       const options = {
         container: this.$refs.container,
         videoBuffer: isFlv ? 0.2 : 0,
         isResize: true,
-        useMSE: isFlv && !isWsFlv,
-        useWCS: false,
+        useMSE: isFlv,
         text: '',
         controlAutoHide: false,
         debug: url.indexOf('jessibucaDebug=1') >= 0,
         hotKey: true,
-        decoder: '/static/js/jessibuca/decoder.js',
         timeout: 15,
         recordType: 'mp4',
         isFlv: isFlv,
@@ -143,9 +138,7 @@ export default {
         operateBtns: { fullscreen: false, screenshot: false, play: false, audio: false, recorder: false },
         showBandwidth: false,
         supportDblclickFullscreen: false,
-        useWebFullSreen: true,
-        wasmDecodeErrorReplay: true,
-        wcsUseVideoRendcer: true
+        useWebFullSreen: true
       }
       const player = new window.Jessibuca(options)
       jessibucaPlayer[this._uid] = player
@@ -160,7 +153,7 @@ export default {
         this.playing = true
         this.loaded = true
         this.$emit('playStatusChange', true)
-        // wasm(WS-FLV) 路径把画面画进 canvas，需按容器实际尺寸重算一次；
+        // 首帧出画后按容器实际尺寸重算一次；
         // 弹窗刚打开时容器可能还没布局好，首帧出画时补 resize，避免画面缩在左上角。
         try { player.resize() } catch (e) { /* ignore */ }
       })
@@ -464,9 +457,8 @@ export default {
 }
 
 /* MSE 视频层：铺满容器并用 contain 保持宽高比（引擎会把 video 尺寸设成容器尺寸）。
-   注意：canvas 不能设 width/height——wasm(WS-FLV) 路径下 jessibuca 保留画布原始帧尺寸，
-   靠自己算 scale + left/top 把画面缩放/居中到容器。若在这里强制 100%，会被二次缩放，
-   表现为“画面只缩在左上角”（约 1/4 大小，且偏移后被容器裁掉右侧/下方）。 */
+   注意：canvas 不能设 width/height——jessibuca 保留画布原始帧尺寸，靠自己算 scale + left/top
+   把画面缩放/居中到容器。若在这里强制 100%，会被二次缩放，表现为“画面只缩在左上角”。 */
 .jessibuca-container ::v-deep video {
   object-fit: contain !important;
   width: 100% !important;
