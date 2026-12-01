@@ -48,29 +48,15 @@
         <span><i class="dot off" />离线</span>
       </div>
 
-      <transition name="el-fade-in">
-        <div v-if="selected" class="map-card">
-          <div class="mc-head">
-            <span class="mc-name">{{ selected.name || '未命名设备' }}</span>
-            <i class="el-icon-close mc-close" @click="selected = null" />
-          </div>
-          <div class="mc-row"><label>编号</label><span>{{ selected.gbCode || '—' }}</span></div>
-          <div class="mc-row"><label>类型</label><span>{{ deviceTypeLabel(selected.deviceType) }}</span></div>
-          <div class="mc-row"><label>地址</label><span>{{ selected.address || '—' }}</span></div>
-          <div class="mc-row"><label>通道</label><span>{{ selected.channelCount }}</span></div>
-          <div class="mc-row">
-            <label>状态</label>
-            <el-tag size="mini" :type="selected.online ? 'success' : 'info'" effect="plain">
-              {{ selected.online ? '在线' : '离线' }}
-            </el-tag>
-          </div>
-          <div class="mc-actions">
-            <el-button size="small" type="primary" icon="el-icon-video-play"
-                       :loading="previewing" @click="preview(selected)">预览</el-button>
-            <el-button size="small" @click="focus(selected)">定位</el-button>
-          </div>
-        </div>
-      </transition>
+      <!-- 悬浮信息：鼠标移到点位上，在点位上方浮出；移开消失；点击点位直接弹播放器 -->
+      <div v-if="hovered" class="map-tip" :style="tipStyle">
+        <div class="mt-name">{{ hovered.name || '未命名设备' }}</div>
+        <div class="mt-row"><span>编号</span>{{ hovered.gbCode || '—' }}</div>
+        <div class="mt-row"><span>类型</span>{{ deviceTypeLabel(hovered.deviceType) }}</div>
+        <div class="mt-row"><span>通道</span>{{ hovered.channelCount }}</div>
+        <div class="mt-row"><span>状态</span>{{ hovered.online ? '在线' : '离线' }}</div>
+        <div class="mt-hint">点击查看实时画面</div>
+      </div>
 
       <PlayerDialog :visible.sync="playerVisible" :channel="playerChannel" />
     </div>
@@ -121,7 +107,10 @@ export default {
       playerChannel: {},
       map: null,
       vectorSource: null,
+      vectorLayer: null,
       hasCenter: false,
+      hovered: null,
+      hoverPos: null,
       tab: 'region',
       deviceTypeMap: {},
       treeProps: { label: 'name', isLeaf: (d) => !!d.leaf }
@@ -135,6 +124,10 @@ export default {
         if (!kw) return true
         return (d.name || '').toLowerCase().includes(kw) || (d.gbCode || '').toLowerCase().includes(kw)
       })
+    },
+    tipStyle() {
+      if (!this.hoverPos) return { display: 'none' }
+      return { left: this.hoverPos.x + 'px', top: this.hoverPos.y + 'px' }
     }
   },
   watch: {
@@ -160,26 +153,41 @@ export default {
     initMap() {
       if (!this.$refs.mapEl) return
       this.vectorSource = new VectorSource()
-      const vectorLayer = new VectorLayer({ source: this.vectorSource, style: this.featureStyle })
+      this.vectorLayer = new VectorLayer({ source: this.vectorSource, style: this.featureStyle })
       this.map = new Map({
         target: this.$refs.mapEl,
         controls: defaultControls(),
-        layers: [new TileLayer({ source: new XYZ({ urls: GAODE_TILES, crossOrigin: 'anonymous' }) }), vectorLayer],
+        layers: [new TileLayer({ source: new XYZ({ urls: GAODE_TILES, crossOrigin: 'anonymous' }) }), this.vectorLayer],
         view: new View({ center: fromLonLat(wgs84ToGcj02(DEFAULT_CENTER[0], DEFAULT_CENTER[1])), zoom: 12 })
       })
       this.map.on('singleclick', (evt) => {
         let hit = null
-        this.map.forEachFeatureAtPixel(evt.pixel, (f) => { hit = f })
+        this.map.forEachFeatureAtPixel(evt.pixel, (f) => { if (f.get('device')) hit = f })
         if (hit) {
-          this.selected = hit.get('device')
-          this.focus(this.selected, 16)
+          const dev = hit.get('device')
+          this.selected = dev
+          this.applySelection()
+          this.preview(dev) // 点击点位直接弹播放器
         }
       })
       this.map.on('pointermove', (evt) => {
-        const hit = this.map.hasFeatureAtPixel(evt.pixel)
-        this.map.getTargetElement().style.cursor = hit ? 'pointer' : ''
+        let hitDev = null
+        this.map.forEachFeatureAtPixel(evt.pixel, (f) => { if (f.get('device')) hitDev = f.get('device') })
+        this.hovered = hitDev
+        this.hoverPos = hitDev ? { x: evt.pixel[0], y: evt.pixel[1] } : null
+        this.map.getTargetElement().style.cursor = hitDev ? 'pointer' : ''
       })
       setTimeout(() => this.map && this.map.updateSize(), 60)
+    },
+    // 选中态高亮：更新各要素 selected 标记并重绘图层。
+    applySelection() {
+      if (!this.vectorSource) return
+      const selId = this.selected ? this.selected.deviceId : null
+      this.vectorSource.getFeatures().forEach((f) => {
+        const d = f.get('device')
+        f.set('selected', !!d && d.deviceId === selId)
+      })
+      if (this.vectorLayer) this.vectorLayer.changed()
     },
     deviceTypeLabel(code) {
       return this.deviceTypeMap[code] || code || '—'
@@ -200,18 +208,29 @@ export default {
     },
     featureStyle(feature) {
       const online = feature.get('online')
+      const selected = feature.get('selected')
       const src = `/static/images/gis/${this.iconBase(feature.get('deviceType'))}${online ? '' : '-offline'}.png`
-      return new Style({
-        image: new Icon({ src, anchor: [0.5, 1], scale: 0.9 }),
+      const iconStyle = new Style({
+        image: new Icon({ src, anchor: [0.5, 1], scale: selected ? 1.15 : 0.9 }),
         text: new Text({
           text: feature.get('name') || '',
-          offsetY: 14,
-          font: '600 12px sans-serif',
-          fill: new Fill({ color: '#202124' }),
+          offsetY: selected ? 18 : 14,
+          font: (selected ? '700 ' : '600 ') + '12px sans-serif',
+          fill: new Fill({ color: selected ? '#1A73E8' : '#202124' }),
           stroke: new Stroke({ color: '#FFFFFF', width: 3 }),
           overflow: true
         })
       })
+      if (!selected) return iconStyle
+      // 选中高亮：点位下方加蓝色光圈
+      const halo = new Style({
+        image: new CircleStyle({
+          radius: 22,
+          fill: new Fill({ color: 'rgba(26,115,232,0.18)' }),
+          stroke: new Stroke({ color: '#1A73E8', width: 2 })
+        })
+      })
+      return [halo, iconStyle]
     },
     load() {
       this.loading = true
@@ -304,6 +323,7 @@ export default {
       const dev = this.list.find((d) => d.deviceId === data.deviceId)
       if (!dev) { this.$message.info('该设备未配置经纬度，无法在地图定位'); return }
       this.selected = { ...dev }
+      this.applySelection()
       this.focus(dev)
     },
     preview(dev) {
@@ -384,22 +404,23 @@ export default {
   .dot.on { background: $brandGreen; }
   .dot.off { background: $textDisabled; }
 }
-.map-card {
-  position: absolute; right: 16px; bottom: 16px; z-index: 10;
-  width: 260px;
-  padding: 12px 14px;
-  background: $surface;
+.map-tip {
+  position: absolute; z-index: 30;
+  transform: translate(-50%, -100%);
+  margin-top: -46px; /* 浮在图标上方 */
+  min-width: 180px;
+  max-width: 240px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.98);
   border: 1px solid $borderColor;
   border-radius: $radiusMd;
   box-shadow: $shadowMd;
-  .mc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: $space2; }
-  .mc-name { font-size: 15px; font-weight: 600; color: $textMain; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mc-close { cursor: pointer; color: $textHint; &:hover { color: $textSub; } }
-  .mc-row {
-    display: flex; align-items: center; gap: $space2; font-size: 13px; margin: 6px 0;
-    label { color: $textHint; flex: none; width: 40px; }
-    span { color: $textMain; word-break: break-all; }
+  pointer-events: none;
+  .mt-name { font-size: 14px; font-weight: 600; color: $textMain; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mt-row {
+    display: flex; gap: $space2; font-size: 12px; color: $textMain; margin: 3px 0;
+    span { color: $textHint; flex: none; width: 32px; }
   }
-  .mc-actions { display: flex; gap: $space2; margin-top: $space3; }
+  .mt-hint { margin-top: 6px; font-size: 11px; color: $brandBlue; }
 }
 </style>
