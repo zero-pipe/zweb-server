@@ -308,13 +308,22 @@ export default {
     },
     preview(dev) {
       if (!dev || !dev.deviceId) return
+      // 地图上同时展示在线/离线点位：离线设备直接提示，避免打开一个注定黑屏的播放器。
+      if (dev.online === false) {
+        this.$message.warning('设备离线，无法实时预览')
+        return
+      }
       this.previewing = true
       listDeviceChannels(dev.deviceId, { page: 1, count: 100 })
         .then((d) => {
           const rows = (d && d.list) || []
-          const ch = rows.map((r) => r.channel || {}).find((c) => c.kind === 'video_sensor')
-          if (!ch) { this.$message.warning('该设备暂无视频通道'); return }
-          this.playerChannel = { id: ch.id, name: ch.name }
+          const videos = rows
+            .map((r) => r.channel || {})
+            .filter((c) => c.kind === 'video_sensor')
+          // 多通道设备优先选在线通道（GB 目录里可能存在离线子通道）。
+          const ch = videos.find((c) => c.online !== false) || videos[0]
+          if (!ch) { this.$message.warning('该设备暂无可用视频通道'); return }
+          this.playerChannel = { id: ch.id, name: ch.name, role: 'main' }
           this.playerVisible = true
         })
         .catch(() => {})

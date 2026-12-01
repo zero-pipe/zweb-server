@@ -4,6 +4,7 @@
     :width="width"
     top="6vh"
     custom-class="zws-player-dialog"
+    append-to-body
     :close-on-click-modal="false"
     :destroy-on-close="true"
     @update:visible="$emit('update:visible', $event)"

@@ -308,11 +308,25 @@ export default {
         })
       }
       const player = jessibucaPlayer[this._uid]
-      if (typeof player.hasLoaded === 'function' && player.hasLoaded()) {
+      const loaded = () => typeof player.hasLoaded === 'function' && player.hasLoaded()
+      if (loaded()) {
         start()
       } else {
         player.on('load', start)
-        setTimeout(() => { if (!started) start() }, 120)
+        // 引擎/解码器未就绪时轮询等待（最多 3s），不要抢跑：
+        // 在 load 之前调用 play 会创建"有网络数据但无解码"的僵尸 MSE（一直黑屏，
+        // 只能等 8s 首帧看门狗重连），这是电子地图等重页面偶发起播失败的主因。
+        let tries = 30
+        const waitLoaded = () => {
+          if (started) return
+          if (loaded() || tries <= 0) {
+            start()
+            return
+          }
+          tries--
+          setTimeout(waitLoaded, 100)
+        }
+        setTimeout(waitLoaded, 100)
       }
     },
     pause() {
