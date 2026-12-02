@@ -166,3 +166,26 @@ func (a storageAdapter) RecordList(ctx context.Context, ip string, httpPort int,
 func (a storageAdapter) RecordDelete(ctx context.Context, ip string, httpPort int, secret string, slots []uint32) (int, error) {
 	return a.c.RecordDelete(ctx, ip, httpPort, secret, slots)
 }
+
+func (a storageAdapter) RecordDeleteObjects(ctx context.Context, ip string, httpPort int, secret string, objects []int64) (int, error) {
+	return a.c.RecordDeleteObjects(ctx, ip, httpPort, secret, objects)
+}
+
+func (a storageAdapter) RecordQuery(ctx context.Context, ip string, httpPort int, secret, channel string, fromMs, toMs int64) ([]recordapp.StorageSegment, error) {
+	segs, err := a.c.RecordQuery(ctx, ip, httpPort, secret, channel, fromMs, toMs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]recordapp.StorageSegment, 0, len(segs))
+	for _, s := range segs {
+		out = append(out, recordapp.StorageSegment{
+			Channel: s.Channel, SlotID: s.Slot, ObjectID: s.Object, Format: s.Format,
+			Locator: s.Locator, StartMs: s.StartMs, EndMs: s.EndMs, SizeBytes: s.SizeBytes,
+		})
+	}
+	return out, nil
+}
+
+func (a storageAdapter) PlaybackStart(ctx context.Context, ip string, httpPort int, secret, channel string, slot uint32, objectID int64, startMs int64) (string, string, error) {
+	return a.c.PlaybackStart(ctx, ip, httpPort, secret, channel, slot, objectID, startMs)
+}

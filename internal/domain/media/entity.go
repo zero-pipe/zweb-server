@@ -54,7 +54,9 @@ type StorageNode struct {
 }
 
 // StreamStat ZMS 上某一路流的运行态（看护器健康判定用）。
-// BytesSpeed 为最近秒级码率；GopCount 为已产出的 GOP 数（增长即代表有新关键帧/I 帧）。
+// BytesSpeed 为最近秒级码率；TotalBytes 为累计入流量（单调递增，适合判"流是否在进展"）。
+// 注意：GopCount 是 GOP 环缓存当前个数（受 gop_target_gops 限制，会饱和），**不能**用来
+// 判断"是否有新关键帧"——看护器请改用 TotalBytes 变化判进展。
 type StreamStat struct {
 	Stream     string  `json:"stream"`
 	BytesSpeed int64   `json:"bytesSpeed"`
@@ -71,11 +73,16 @@ type Repository interface {
 	GetMediaServer(id int64) (*MediaServer, error)
 	ListMediaServers() ([]*MediaServer, error)
 	RenameMediaServer(id int64, name string) error
+	// DeleteMediaServer 仅删除离线节点（条件删除，在线则不删）；返回是否真正删除。
+	DeleteMediaServer(id int64) (bool, error)
 
 	UpsertStorageNode(n *StorageNode) (*StorageNode, error)
 	GetStorageNode(id int64) (*StorageNode, error)
 	ListStorageNodes() ([]*StorageNode, error)
 	RenameStorageNode(id int64, name string) error
+	// DeleteStorageNode 仅删除离线节点（条件删除，在线则不删）；并连带删除该节点名下
+	// 云端录像片段记录（zws_cloud_record.storage_node_id 为字符串快照）。返回是否真正删除。
+	DeleteStorageNode(id int64) (bool, error)
 
 	// SweepNodesOffline 心跳超时置离线（两类节点一起处理），返回置离线行数。
 	SweepNodesOffline(cutoffMS int64) (int64, error)

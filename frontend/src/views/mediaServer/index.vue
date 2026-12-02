@@ -6,8 +6,7 @@
         <el-button icon="el-icon-refresh-right" size="small" :loading="loading" @click="load">刷新</el-button>
       </div>
 
-      <el-table v-loading="loading" :data="list" size="small" border
-                empty-text="暂无媒体节点，启动 ZMS 并配置 hook 后自动注册">
+      <el-table v-loading="loading" :data="list" size="small" border>
         <el-table-column label="节点名称" min-width="180">
           <template v-slot:default="{ row }">
             <el-input v-model="row.name" size="mini" maxlength="128" />
@@ -28,9 +27,12 @@
           <template v-slot:default="{ row }">{{ fmtTime(row.lastHb) }}</template>
         </el-table-column>
         <el-table-column prop="version" label="版本" width="110" show-overflow-tooltip />
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="130" fixed="right">
           <template v-slot:default="{ row }">
             <el-button type="text" size="small" @click="saveName(row)">保存</el-button>
+            <el-button type="text" size="small" class="btn-danger" :disabled="row.online"
+                       :title="row.online ? '在线节点不可删除，请先停止服务' : ''"
+                       @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -39,7 +41,7 @@
 </template>
 
 <script>
-import { listMediaServers, renameMediaServer } from '@/api/media'
+import { listMediaServers, renameMediaServer, deleteMediaServer } from '@/api/media'
 
 export default {
   name: 'MediaServer',
@@ -71,6 +73,16 @@ export default {
       renameMediaServer(row.id, row.name.trim())
         .then(() => this.$message.success('已保存'))
         .catch(() => {})
+    },
+    remove(row) {
+      if (row.online) return
+      this.$confirm(`删除后该节点将从列表移除（不可恢复），确认删除「${row.name || row.ip}」吗？`, '删除节点', {
+        type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+      }).then(() => {
+        return deleteMediaServer(row.id)
+          .then(() => { this.$message.success('已删除'); this.load() })
+          .catch((e) => { this.$message.error((e && e.message) || '删除失败') })
+      }).catch(() => {})
     }
   }
 }
@@ -85,4 +97,7 @@ export default {
   margin-bottom: $space3;
   .title { font-size: 15px; font-weight: 600; color: $textMain; }
 }
+.btn-danger { color: $danger; }
+.btn-danger:hover, .btn-danger:focus { color: $danger; opacity: 0.8; }
+.btn-danger.is-disabled, .btn-danger.is-disabled:hover { color: #c0c4cc; opacity: 1; }
 </style>

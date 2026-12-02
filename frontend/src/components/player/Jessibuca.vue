@@ -106,16 +106,14 @@ export default {
         this.$refs.container.removeAttribute('data-jessibuca')
       }
       const isFlv = this.isLiveFlvUrl(url)
-      // 传输统一走 HTTP-FLV（ZMS 的 ws 输出有 bug，只发连接瞬间缓存 GOP，已弃用）；
-      // 解码用 wasm 软解（useMSE:false）：按到达即渲染、不依赖时间戳排序，规避 ZMS 的 FLV
-      // 时间戳速率漂移导致 MSE 累积延迟后周期性跳帧（停几秒→跳变）的问题。
+      // 传输统一走 HTTP-FLV（WS-FLV 真机验证效果差已弃用：ZMS 的 ws 输出只发连接瞬间缓存 GOP）；
+      // 解码走 MSE 原生解码（useMSE:true）。
       // 网页端统一屏蔽音频：不解码音轨、始终静音。音频只在 Qt 客户端播放。
       const options = {
         container: this.$refs.container,
         videoBuffer: isFlv ? 0.2 : 0,
         isResize: true,
-        useMSE: false,
-        useWCS: false,
+        useMSE: true,
         text: '',
         controlAutoHide: false,
         debug: url.indexOf('jessibucaDebug=1') >= 0,

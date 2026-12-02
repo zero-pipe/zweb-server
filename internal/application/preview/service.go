@@ -44,12 +44,12 @@ const liveApp = "live"
 
 // 看护参数。
 const (
-	viewerLease       = 45 * time.Second  // 观看者心跳租约（前端 20s 一次）
-	superviseInterval = 5 * time.Second   // 巡检周期
-	streamGrace       = 20 * time.Second  // 新建流宽限期（首关键帧慢也先不判死）
-	dataStale         = 12 * time.Second  // 无码率超时（判定断流）
-	gopStale          = 30 * time.Second  // 关键帧不新鲜超时（判定无 I 帧，播放必卡；放宽避免长 GOP 误判）
-	readyWait         = 3 * time.Second   // Start 等待首关键帧的最长时间（快速返回，其余交给播放器/看护器）
+	viewerLease       = 45 * time.Second // 观看者心跳租约（前端 20s 一次）
+	superviseInterval = 5 * time.Second  // 巡检周期
+	streamGrace       = 20 * time.Second // 新建流宽限期（首关键帧慢也先不判死）
+	dataStale         = 12 * time.Second // 无码率超时（判定断流）
+	gopStale          = 30 * time.Second // 关键帧不新鲜超时（判定无 I 帧，播放必卡；放宽避免长 GOP 误判）
+	readyWait         = 3 * time.Second  // Start 等待首关键帧的最长时间（快速返回，其余交给播放器/看护器）
 	readyPoll         = 500 * time.Millisecond
 	healMinDelay      = 5 * time.Second
 	healMaxDelay      = 60 * time.Second
@@ -131,16 +131,17 @@ type session struct {
 	recording    bool
 
 	// 健康与自愈（均在 s.mu 下读写）
-	createdAt      int64
-	lastAliveAt    int64
-	lastSeenAt     int64 // 最近一次在 ZMS 列表中看到（容忍偶发漏报）
-	lastDataAt     int64
-	lastGop        int64
-	lastGopChangeAt int64
-	healthy        bool
-	healFails      int
-	nextHealAt     int64
-	healing        bool
+	createdAt     int64
+	lastAliveAt   int64
+	lastSeenAt    int64 // 最近一次在 ZMS 列表中看到（容忍偶发漏报）
+	lastDataAt    int64
+	lastGop       int64 // 仅日志展示（环缓存占用，会饱和）
+	lastProgBytes int64 // 最近一次 totalBytes（单调入流量）
+	lastProgAt    int64 // totalBytes 最近变化时间（判"流有进展"）
+	healthy       bool
+	healFails     int
+	nextHealAt    int64
+	healing       bool
 }
 
 func (sess *session) hasRefs() bool { return sess.viewers > 0 || sess.recording }
@@ -464,8 +465,14 @@ func (s *Service) inspect(ctx context.Context) {
 		if ok {
 			sess.lastSeenAt = now
 			if st.GopCount > sess.lastGop {
-				sess.lastGop = st.GopCount
-				sess.lastGopChangeAt = now
+				sess.lastGop = st.GopCount // 仅用于日志：环缓存占用会饱和，不代表关键帧新鲜度
+			}
+			// 用单调入流量 totalBytes 判断"源在出流"：GopCount 是 GOP 环缓存当前个数
+			// （受 gop_target_gops 限制，满即恒定），拿它判新鲜度会在 ~gopStale 后必然误判，
+			// 触发无谓的自愈重建，反过来打断上游（GB 重新 INVITE）并让录制出现断帧/时间戳跳变。
+			if st.TotalBytes != sess.lastProgBytes {
+				sess.lastProgBytes = st.TotalBytes
+				sess.lastProgAt = now
 			}
 			if st.BytesSpeed > 0 {
 				sess.lastDataAt = now
@@ -473,10 +480,10 @@ func (s *Service) inspect(ctx context.Context) {
 		}
 		startupOK := now-sess.createdAt < streamGrace.Milliseconds()
 		dataOK := sess.lastDataAt > 0 && now-sess.lastDataAt <= dataStale.Milliseconds()
-		gopOK := sess.lastGopChangeAt > 0 && now-sess.lastGopChangeAt <= gopStale.Milliseconds()
+		progressOK := sess.lastProgAt > 0 && now-sess.lastProgAt <= gopStale.Milliseconds()
 		// ZMS media/list 偶发漏报（如换 GOP 的瞬间）：短时间内消失不算断流。
 		absentTolerable := !ok && sess.lastSeenAt > 0 && now-sess.lastSeenAt <= dataStale.Milliseconds()
-		healthy := startupOK || (ok && dataOK && gopOK) || absentTolerable
+		healthy := startupOK || (ok && dataOK && progressOK) || absentTolerable
 		prevHealthy := sess.healthy
 		sess.healthy = healthy
 		if healthy {
@@ -504,8 +511,8 @@ func (s *Service) inspect(ctx context.Context) {
 		sess.healing = true
 		sess.nextHealAt = now + backoff(sess.healFails).Milliseconds()
 		s.mu.Unlock()
-		log.Printf("[preview] 流异常，自愈重建：stream=%s proto=%s dataOK=%v gopOK=%v fails=%d",
-			sess.stream, sess.protocol, dataOK, gopOK, sess.healFails)
+		log.Printf("[preview] 流异常，自愈重建：stream=%s proto=%s dataOK=%v progressOK=%v fails=%d",
+			sess.stream, sess.protocol, dataOK, progressOK, sess.healFails)
 		go s.heal(sess)
 	}
 
@@ -705,12 +712,14 @@ func (s *Service) waitReady(ctx context.Context, sess *session) {
 		stats, err := s.media.StreamStats(cctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp)
 		cancel()
 		if err == nil {
-			if st, ok := stats[sess.stream]; ok && (st.GopCount >= 1 || st.BytesSpeed > 0) {
+			if st, ok := stats[sess.stream]; ok && (st.TotalBytes > 0 || st.BytesSpeed > 0) {
 				s.mu.Lock()
+				nowMs := time.Now().UnixMilli()
 				sess.lastGop = st.GopCount
-				sess.lastGopChangeAt = time.Now().UnixMilli()
-				sess.lastDataAt = time.Now().UnixMilli()
-				sess.lastAliveAt = time.Now().UnixMilli()
+				sess.lastProgBytes = st.TotalBytes
+				sess.lastProgAt = nowMs
+				sess.lastDataAt = nowMs
+				sess.lastAliveAt = nowMs
 				sess.healthy = true
 				s.mu.Unlock()
 				return

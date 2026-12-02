@@ -16,6 +16,13 @@ const (
 	CloudStatusFragment  = 3 // 残片
 )
 
+// 录像格式（ZCS record_object.format）。本平台只做 PS。
+const (
+	FormatPS   = 1 // MPEG-PS 槽位
+	FormatMP4  = 2 // MP4 文件分段
+	FormatFMP4 = 3 // fMP4 HLS 分片
+)
+
 // Plan 设备录制配置（一台设备一条）。
 type Plan struct {
 	ID             int64  `json:"id"`
@@ -75,6 +82,8 @@ type Repository interface {
 
 	// 云端录像片段。
 	UpsertCloudRecord(r *CloudRecord) error
+	// CreateCloudRecordIfAbsent 仅当 (channel_key, slot_id) 不存在时插入（补录用，不覆盖已登记片段）。
+	CreateCloudRecordIfAbsent(r *CloudRecord) error
 	ListCloudRecords(channelID, fromMs, toMs int64) ([]*CloudRecord, error)
 	GetCloudRecord(id int64) (*CloudRecord, error)
 	DeleteCloudRecord(id int64) error

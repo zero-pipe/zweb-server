@@ -29,7 +29,7 @@ type RecordPlanChannel struct {
 
 func (RecordPlanChannel) TableName() string { return "zws_record_plan_channel" }
 
-// CloudRecord 云端录像片段（zws_cloud_record，on_record_ps 封口登记）。
+// CloudRecord 云端录像片段（zws_cloud_record，on_record_object 封口登记，平台只录 PS）。
 type CloudRecord struct {
 	ID              int64  `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	DeviceID        int64  `gorm:"column:device_id" json:"deviceId"`

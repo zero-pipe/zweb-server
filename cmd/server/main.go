@@ -180,6 +180,15 @@ func main() {
 			recordSvc.Reconcile(context.Background())
 		}
 	}()
+	// 对账补录：周期用 ZCS record/query 补齐漏收封口回调的已封口片段（webhook 单发失败即丢）。
+	go func() {
+		recordSvc.BackfillCloud(context.Background()) // 启动先补一次
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			recordSvc.BackfillCloud(context.Background())
+		}
+	}()
 
 	// 媒体/存储节点心跳超时离线巡检。
 	go func() {

@@ -88,6 +88,12 @@ func (r *MediaRepository) RenameMediaServer(id int64, name string) error {
 	}).Error
 }
 
+func (r *MediaRepository) DeleteMediaServer(id int64) (bool, error) {
+	// 条件删除：online=0 才删，堵住"先查离线→心跳刷回在线→误删"的竞态窗口。
+	tx := r.db.Where("id = ? AND online = ?", id, false).Delete(&model.MediaServer{})
+	return tx.RowsAffected > 0, tx.Error
+}
+
 // ===== 存储节点 =====
 
 func (r *MediaRepository) UpsertStorageNode(n *media.StorageNode) (*media.StorageNode, error) {
@@ -147,6 +153,35 @@ func (r *MediaRepository) RenameStorageNode(id int64, name string) error {
 	return r.db.Model(&model.StorageNode{}).Where("id = ?", id).Updates(map[string]any{
 		"name": name, "update_time": time.Now().Format(nodeTimeLayout),
 	}).Error
+}
+
+// DeleteStorageNode 条件删除离线存储节点，并连带删除该节点名下云端录像片段记录。
+// 片段表 storage_node_id 是字符串快照（NodeID；旧版 webhook 缺 mediaServerId 时落 IP），两种值都匹配。
+func (r *MediaRepository) DeleteStorageNode(id int64) (bool, error) {
+	deleted := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var n model.StorageNode
+		if err := tx.First(&n, id).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id = ? AND online = ?", id, false).Delete(&model.StorageNode{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil // 在线节点：不删（服务层按在线拒绝返回）
+		}
+		nodeKeys := []string{n.NodeID}
+		if n.IP != "" && n.IP != n.NodeID {
+			nodeKeys = append(nodeKeys, n.IP)
+		}
+		if err := tx.Where("storage_node_id IN ?", nodeKeys).Delete(&model.CloudRecord{}).Error; err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
 }
 
 func (r *MediaRepository) SweepNodesOffline(cutoffMS int64) (int64, error) {

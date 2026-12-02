@@ -36,13 +36,14 @@ func NewRouter(
 	r.GET("/health", func(c *gin.Context) { response.OK(c, gin.H{"status": "up"}) })
 
 	// 节点自注册/心跳 hook（ZMS/ZCS 回调，plain HTTP，无鉴权）。
-	// on_record_ps 为 ZCS 录像封口回调，分派给录制处理器登记云端录像片段。
+	// on_record_object（兼容旧 on_record_ps）为 ZCS 录像封口回调，分派给录制处理器登记云端录像片段。
 	r.POST("/index/hook/:event", func(c *gin.Context) {
-		if c.Param("event") == handler.HookEventRecordPS {
-			recordHandler.HookRecordPS(c)
-			return
+		switch c.Param("event") {
+		case handler.HookEventRecordObject, handler.HookEventRecordPS:
+			recordHandler.HookRecordObject(c)
+		default:
+			mediaHandler.Hook(c)
 		}
-		mediaHandler.Hook(c)
 	})
 
 	v1 := r.Group("/api/v1")
@@ -127,11 +128,13 @@ func NewRouter(
 			{
 				mediaServers.GET("", mediaHandler.ListMediaServers)
 				mediaServers.PUT("/:id", mediaHandler.RenameMediaServer)
+				mediaServers.DELETE("/:id", mediaHandler.DeleteMediaServer)
 			}
 			storageNodes := api.Group("/storage-nodes")
 			{
 				storageNodes.GET("", mediaHandler.ListStorageNodes)
 				storageNodes.PUT("/:id", mediaHandler.RenameStorageNode)
+				storageNodes.DELETE("/:id", mediaHandler.DeleteStorageNode)
 			}
 
 			recordPlans := api.Group("/record/plans")
@@ -143,6 +146,7 @@ func NewRouter(
 			}
 			api.GET("/cloud-records", recordHandler.ListCloud)
 			api.DELETE("/cloud-records/:id", recordHandler.DeleteCloud)
+			api.POST("/cloud-records/:id/play", recordHandler.PlayCloud)
 
 			infra := api.Group("/infra")
 			{

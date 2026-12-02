@@ -49,6 +49,20 @@ func (h *MediaHandler) RenameMediaServer(c *gin.Context) {
 	response.OK(c, m)
 }
 
+// DeleteMediaServer DELETE /api/v1/media-servers/:id
+func (h *MediaHandler) DeleteMediaServer(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "节点 ID 非法")
+		return
+	}
+	if err := h.svc.DeleteMediaServer(id); err != nil {
+		response.Fail(c, 7000, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"message": "已删除"})
+}
+
 // ListStorageNodes GET /api/v1/storage-nodes
 func (h *MediaHandler) ListStorageNodes(c *gin.Context) {
 	list, err := h.svc.ListStorageNodes()
@@ -81,6 +95,20 @@ func (h *MediaHandler) RenameStorageNode(c *gin.Context) {
 	response.OK(c, n)
 }
 
+// DeleteStorageNode DELETE /api/v1/storage-nodes/:id
+func (h *MediaHandler) DeleteStorageNode(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, "节点 ID 非法")
+		return
+	}
+	if err := h.svc.DeleteStorageNode(id); err != nil {
+		response.Fail(c, 7001, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"message": "已删除"})
+}
+
 // Hook POST /index/hook/:event  节点自注册/心跳（ZMS/ZCS 调用，无需鉴权）。
 func (h *MediaHandler) Hook(c *gin.Context) {
 	event := c.Param("event")
@@ -96,6 +124,7 @@ func (h *MediaHandler) Hook(c *gin.Context) {
 	case "on_storage_started", "on_storage_keepalive":
 		_, _ = h.svc.IngestStorageNode(&p)
 	}
-	// 其余事件（on_stream_changed / on_record_ps 等）后续批次处理，先应答 200。
+	// 其余事件（on_stream_changed 等）后续批次处理，先应答 200。
+	// 注：录像封口回调 on_record_object / on_record_ps 在 router 中已提前分派给录制处理器。
 	c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok"})
 }

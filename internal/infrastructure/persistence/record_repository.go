@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"zweb-server/internal/domain/record"
 	"zweb-server/internal/infrastructure/persistence/model"
@@ -148,6 +149,20 @@ func (r *RecordRepository) UpsertCloudRecord(c *record.CloudRecord) error {
 		"start_ms": c.StartMs, "end_ms": c.EndMs, "duration_ms": c.DurationMs,
 		"size_bytes": c.SizeBytes, "storage_node_id": c.StorageNodeID, "status": c.Status,
 	}).Error
+}
+
+// CreateCloudRecordIfAbsent 仅当 (channel_key, slot_id) 不存在时插入；
+// 已存在（webhook 已登记）则原样保留，不覆盖 status/时长/大小。补录专用。
+func (r *RecordRepository) CreateCloudRecordIfAbsent(c *record.CloudRecord) error {
+	m := &model.CloudRecord{
+		DeviceID: c.DeviceID, ChannelID: c.ChannelID,
+		DeviceInternal: c.DeviceInternal, ChannelInternal: c.ChannelInternal, ChannelKey: c.ChannelKey,
+		SlotID: c.SlotID, StartMs: c.StartMs, EndMs: c.EndMs,
+		DurationMs: c.DurationMs, SizeBytes: c.SizeBytes,
+		StorageNodeID: c.StorageNodeID, Status: c.Status, CreateTime: time.Now().Format(recordTimeLayout),
+	}
+	// 依赖唯一键 uk(channel_key, slot_id)：冲突即跳过（MySQL: INSERT IGNORE 语义）。
+	return r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(m).Error
 }
 
 func (r *RecordRepository) ListCloudRecords(channelID, fromMs, toMs int64) ([]*record.CloudRecord, error) {

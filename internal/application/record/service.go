@@ -8,13 +8,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"zweb-server/internal/domain/channel"
 	"zweb-server/internal/domain/device"
 	domainmedia "zweb-server/internal/domain/media"
 	domainrecord "zweb-server/internal/domain/record"
+)
+
+// 对账补录窗口：回看最近 6 小时，按 1 小时切片查询 ZCS record/query，
+// 兜底 webhook 丢失（平台宕机/升级期间封口的片段）。切片可避免单次查询被
+// ZCS 的 256 条上限截断。
+const (
+	backfillLookbackMs = 6 * 3600 * 1000
+	backfillSliceMs    = 3600 * 1000
 )
 
 var (
@@ -46,20 +56,47 @@ type StorageClient interface {
 	RecordList(ctx context.Context, ip string, httpPort int, secret string) ([]StorageTask, error)
 	// RecordDelete 删除录像槽，返回实际删除槽数（正在播放/未封口的槽不删）。
 	RecordDelete(ctx context.Context, ip string, httpPort int, secret string, slots []uint32) (int, error)
+	// RecordDeleteObjects 按对象 id 删除录像对象，返回实际删除数（不受槽位回收复用影响）。
+	RecordDeleteObjects(ctx context.Context, ip string, httpPort int, secret string, objects []int64) (int, error)
+	// RecordQuery 查询某通道 [fromMs, toMs] 内已封口段（对账补录 / 解析对象 id 用）。
+	RecordQuery(ctx context.Context, ip string, httpPort int, secret, channel string, fromMs, toMs int64) ([]StorageSegment, error)
+	// PlaybackStart 打开回放 VOD 源，返回 app/stream（新 ZCS 下 HTTP-FLV 出流前必须先打开）。
+	// objectID>0 时按对象定位，否则回退按槽号。
+	PlaybackStart(ctx context.Context, ip string, httpPort int, secret, channel string, slot uint32, objectID int64, startMs int64) (app, stream string, err error)
 }
 
-// PSEvent ZCS on_record_ps 封口回调载荷。
-type PSEvent struct {
+// StorageSegment ZCS record/query 返回的已封口段（PS 用 slot，MP4/fMP4 用 object/locator）。
+type StorageSegment struct {
+	Channel   string
+	SlotID    int64
+	ObjectID  int64
+	Format    int
+	Locator   string
+	StartMs   int64
+	EndMs     int64
+	SizeBytes int64
+}
+
+// RecordObjectEvent ZCS 封口回调载荷（on_record_object）。
+//
+// 新 ZCS 统一发 on_record_object（PS/MP4/fMP4 同一事件），字段为
+// channel/format/locator/...；本平台只做 PS，format 缺省(0)按 PS 处理，
+// 槽位号从 locator（"slot:<id>"）解析。Slot/FilePath/IP 为兼容旧 on_record_ps。
+type RecordObjectEvent struct {
 	Channel    string `json:"channel"`
-	Slot       int64  `json:"slot"`
+	Format     int    `json:"format"`
+	Locator    string `json:"locator"`
 	StartTime  int64  `json:"startTime"`
 	EndTime    int64  `json:"endTime"`
 	DurationMs int64  `json:"durationMs"`
 	FileSize   int64  `json:"fileSize"`
-	FilePath   string `json:"filePath"`
 	Status     int    `json:"status"`
-	IP         string `json:"ip"`
 	NodeID     string `json:"mediaServerId"`
+
+	// 旧 on_record_ps 兼容字段（新 ZCS 不再发送）。
+	Slot     int64  `json:"slot"`
+	FilePath string `json:"filePath"`
+	IP       string `json:"ip"`
 }
 
 // DeviceRecordView 设备录制列表项（按设备维度）。
@@ -110,7 +147,8 @@ type Service struct {
 	live     LiveStreamer
 	store    StorageClient
 
-	mu sync.Mutex // 串行化 enable/disable/reconcile，避免重复下发
+	mu         sync.Mutex // 串行化 enable/disable/reconcile，避免重复下发
+	backfillMu sync.Mutex // 串行化对账补录，避免多轮并发叠加
 }
 
 func NewService(plans domainrecord.Repository, devices device.Repository, channels channel.Repository, nodes domainmedia.Repository, live LiveStreamer, store StorageClient) *Service {
@@ -412,7 +450,7 @@ type PlaybackResult struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
-// Playback 按录像片段 + 绝对起播时间生成回放地址（封装 ZCS playback 路径细节）。
+// Playback 按录像片段 + 绝对起播时间生成回放地址（客户端 API 用，校验通道归属）。
 // startMs 允许落在片段内任意位置；越界自动收敛到片段边界。
 func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs int64) (*PlaybackResult, error) {
 	rec, err := s.plans.GetCloudRecord(segmentID)
@@ -422,7 +460,28 @@ func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs in
 	if rec == nil || rec.ChannelID != channelID {
 		return nil, errors.New("录像片段不存在")
 	}
-	ch, err := s.channels.GetChannel(channelID)
+	return s.playbackForRecord(ctx, rec, startMs)
+}
+
+// PlaybackBySegment 按片段 id 生成回放地址（网页云端录像用，无需通道 id）。
+func (s *Service) PlaybackBySegment(ctx context.Context, segmentID, startMs int64) (*PlaybackResult, error) {
+	rec, err := s.plans.GetCloudRecord(segmentID)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, errors.New("录像片段不存在")
+	}
+	return s.playbackForRecord(ctx, rec, startMs)
+}
+
+// playbackForRecord 生成可播的 HTTP-FLV 地址：先让 ZCS 打开该槽位的回放 VOD 源
+// （新 ZCS 下不先打开会 404），再用 ZCS 返回的 app/stream 拼地址。
+func (s *Service) playbackForRecord(ctx context.Context, rec *domainrecord.CloudRecord, startMs int64) (*PlaybackResult, error) {
+	if rec.SlotID <= 0 {
+		return nil, errors.New("该录像片段无槽位号，暂不支持回放")
+	}
+	ch, err := s.channels.GetChannel(rec.ChannelID)
 	if err != nil || ch == nil {
 		return nil, errors.New("通道不存在")
 	}
@@ -456,13 +515,54 @@ func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs in
 	if remain <= 0 {
 		remain = duration
 	}
-	url := fmt.Sprintf("http://%s:%d/playback/%s_%d.flv?start=%d&end=%d",
-		node.IP, node.HTTPPort, key, rec.SlotID, offset, remain)
+	// 以对象身份为准：按“通道+段时间”向 ZCS 实时解析该段当前的对象 id，
+	// 避免槽位复用后按旧槽号回放到错误的数据。
+	objID, found, err := s.resolveSegmentObject(ctx, node, rec)
+	if err != nil {
+		return nil, fmt.Errorf("查询存储片段失败: %w", err)
+	}
+	if !found {
+		return nil, errors.New("录像片段已失效（可能已被覆盖或删除）")
+	}
+	app, stream, err := s.store.PlaybackStart(ctx, node.IP, node.HTTPPort, node.Secret, key,
+		uint32(rec.SlotID), objID, offset)
+	if err != nil {
+		return nil, fmt.Errorf("打开回放源失败: %w", err)
+	}
+	url := fmt.Sprintf("http://%s:%d/%s/%s.flv?start=%d&end=%d",
+		node.IP, node.HTTPPort, app, stream, offset, remain)
 	return &PlaybackResult{URL: url, StartMs: rec.StartMs + offset, DurationMs: remain}, nil
 }
 
-// DeleteCloud 删除云端录像片段（不可恢复）：先删 ZCS 存储槽，真正删成功后才删数据库记录。
-// ZCS 只对“已封口且无读者”的槽生效；若片段正在回放或尚未封口，删除失败并保留记录，提示稍后重试。
+// resolveSegmentObject 用 ZCS record/query 以“通道 + 段时间”解析该片段当前对应的对象 id。
+// 槽号会回收复用、删库会重置，因此对象身份不缓存，而在操作时向权威源（ZCS 盘上数据）实时解析：
+//   - found=true：该段仍以同一 start_ms 存在，objID 可信（可能为 0，需回退按槽号）；
+//   - found=false：该段已被覆盖/删除（物理数据不存在），调用方应视为“已失效”。
+//
+// 槽位复用后同一槽号对应的新段起始毫秒必然不同，故按 start_ms 精确匹配不会误配到新段。
+func (s *Service) resolveSegmentObject(ctx context.Context, node *domainmedia.StorageNode, rec *domainrecord.CloudRecord) (objID int64, found bool, err error) {
+	if rec.ChannelKey == "" {
+		return 0, false, errors.New("片段缺少通道标识")
+	}
+	segs, err := s.store.RecordQuery(ctx, node.IP, node.HTTPPort, node.Secret, rec.ChannelKey, rec.StartMs, rec.EndMs)
+	if err != nil {
+		return 0, false, err
+	}
+	for _, seg := range segs {
+		if seg.StartMs != rec.StartMs {
+			continue
+		}
+		if rec.SlotID > 0 && seg.SlotID != rec.SlotID {
+			continue
+		}
+		return seg.ObjectID, true, nil
+	}
+	return 0, false, nil
+}
+
+// DeleteCloud 删除云端录像片段（不可恢复）：以对象身份删除 ZCS 存储，成功后才删数据库记录。
+// 先用 record/query 解析该段当前对象 id：存在则按对象删除（正在回放/未封口时失败保留并提示稍后重试）；
+// 不存在（已被覆盖/删除，例如数据目录重置、槽位回收）则视为已删除，直接清理记录。
 func (s *Service) DeleteCloud(ctx context.Context, segmentID int64) error {
 	rec, err := s.plans.GetCloudRecord(segmentID)
 	if err != nil {
@@ -475,24 +575,53 @@ func (s *Service) DeleteCloud(ctx context.Context, segmentID int64) error {
 	if err != nil {
 		return err
 	}
-	deleted, err := s.store.RecordDelete(ctx, node.IP, node.HTTPPort, node.Secret, []uint32{uint32(rec.SlotID)})
+	objID, found, err := s.resolveSegmentObject(ctx, node, rec)
 	if err != nil {
-		return fmt.Errorf("删除存储片段失败: %w", err)
+		return fmt.Errorf("查询存储片段失败: %w", err)
 	}
-	if deleted < 1 {
-		return errors.New("删除失败：片段可能正在播放或尚未封口，请稍后重试")
+	if found {
+		deleted, err := s.deleteObjectOrSlot(ctx, node, rec, objID)
+		if err != nil {
+			return fmt.Errorf("删除存储片段失败: %w", err)
+		}
+		if deleted < 1 {
+			return errors.New("删除失败：片段可能正在播放或尚未封口，请稍后重试")
+		}
 	}
+	// found=false：物理数据已不存在，清理平台记录即完成删除。
 	if err := s.plans.DeleteCloudRecord(segmentID); err != nil {
 		return fmt.Errorf("存储已删除，但记录清理失败: %w", err)
 	}
 	return nil
 }
 
-// IngestRecordPS 处理 ZCS on_record_ps：解析 channel_key 回填 device/channel id 后入库。
-func (s *Service) IngestRecordPS(p *PSEvent) error {
+// deleteObjectOrSlot 优先按对象 id 删除；对象 id 缺失时回退按槽号删除。
+func (s *Service) deleteObjectOrSlot(ctx context.Context, node *domainmedia.StorageNode, rec *domainrecord.CloudRecord, objID int64) (int, error) {
+	if objID > 0 {
+		return s.store.RecordDeleteObjects(ctx, node.IP, node.HTTPPort, node.Secret, []int64{objID})
+	}
+	if rec.SlotID <= 0 {
+		return 0, errors.New("片段缺少槽位号")
+	}
+	return s.store.RecordDelete(ctx, node.IP, node.HTTPPort, node.Secret, []uint32{uint32(rec.SlotID)})
+}
+
+// IngestRecordObject 处理 ZCS on_record_object 封口回调：解析 channel_key 回填 device/channel id 后入库。
+// 本平台只录 PS：format 缺省(0)按 PS 处理，非 PS 格式忽略；槽位号从 locator（"slot:<id>"）解析。
+func (s *Service) IngestRecordObject(p *RecordObjectEvent) error {
 	key := strings.TrimSpace(p.Channel)
 	if key == "" {
 		return errors.New("缺少 channel")
+	}
+	if p.Format != 0 && p.Format != domainrecord.FormatPS {
+		return nil // 仅处理 PS；MP4/fMP4 不属于本平台录制契约
+	}
+	slot := p.Slot
+	if slot <= 0 {
+		slot = parseSlotLocator(p.Locator)
+	}
+	if slot <= 0 {
+		return fmt.Errorf("缺少槽位号（locator=%q 非 slot:<id>）", p.Locator)
 	}
 	devInt, chInt := splitChannelKey(key)
 	var deviceID, channelID int64
@@ -506,13 +635,91 @@ func (s *Service) IngestRecordPS(p *PSEvent) error {
 	if status < domainrecord.CloudStatusRecording || status > domainrecord.CloudStatusFragment {
 		status = domainrecord.CloudStatusNormal
 	}
+	duration := p.DurationMs
+	if duration <= 0 {
+		duration = p.EndTime - p.StartTime
+	}
 	return s.plans.UpsertCloudRecord(&domainrecord.CloudRecord{
 		DeviceID: deviceID, ChannelID: channelID,
 		DeviceInternal: devInt, ChannelInternal: chInt, ChannelKey: key,
-		SlotID: p.Slot, StartMs: p.StartTime, EndMs: p.EndTime,
-		DurationMs: p.DurationMs, SizeBytes: p.FileSize,
+		SlotID: slot, StartMs: p.StartTime, EndMs: p.EndTime,
+		DurationMs: duration, SizeBytes: p.FileSize,
 		StorageNodeID: firstNonEmpty(p.NodeID, p.IP), Status: status,
 	})
+}
+
+// BackfillCloud 对账补录：以 ZCS record/query 为准，把漏收封口回调的已封口 PS 段补进 zws_cloud_record。
+// 只插入缺失片段（按 (channel_key, slot_id) 判重），**不覆盖** webhook 已登记的记录
+//（status/时长/大小原样保留，避免把"残片"洗成"正常"）；ZCS 不可达时跳过，不阻断看护器。
+func (s *Service) BackfillCloud(ctx context.Context) {
+	s.backfillMu.Lock()
+	defer s.backfillMu.Unlock()
+
+	node, err := s.pickStorageNode()
+	if err != nil {
+		return // 无在线存储节点：下一轮再试
+	}
+	plans, err := s.plans.ListPlans()
+	if err != nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	from := now - backfillLookbackMs
+	for _, p := range plans {
+		if !p.Enabled {
+			continue
+		}
+		chs, err := s.plans.ListPlanChannels(p.ID)
+		if err != nil {
+			continue
+		}
+		for _, c := range chs {
+			devInt, chInt := splitChannelKey(c.ChannelKey)
+			for t := from; t < now; t += backfillSliceMs {
+				end := t + backfillSliceMs
+				if end > now {
+					end = now
+				}
+				segs, err := s.store.RecordQuery(ctx, node.IP, node.HTTPPort, node.Secret, c.ChannelKey, t, end)
+				if err != nil {
+					break // ZCS 不可达：本通道本轮放弃
+				}
+				for _, seg := range segs {
+					if seg.Format != 0 && seg.Format != domainrecord.FormatPS {
+						continue
+					}
+					slot := seg.SlotID
+					if slot <= 0 {
+						slot = parseSlotLocator(seg.Locator)
+					}
+					if slot <= 0 {
+						continue
+					}
+					_ = s.plans.CreateCloudRecordIfAbsent(&domainrecord.CloudRecord{
+						DeviceID: c.DeviceID, ChannelID: c.ChannelID,
+						DeviceInternal: devInt, ChannelInternal: chInt, ChannelKey: c.ChannelKey,
+						SlotID: slot, StartMs: seg.StartMs, EndMs: seg.EndMs,
+						DurationMs: seg.EndMs - seg.StartMs, SizeBytes: seg.SizeBytes,
+						StorageNodeID: node.NodeID, Status: domainrecord.CloudStatusNormal,
+					})
+				}
+			}
+		}
+	}
+}
+
+// parseSlotLocator 从 ZCS locator（PS 为 "slot:<id>"）解析槽位号；非法返回 0。
+func parseSlotLocator(locator string) int64 {
+	const prefix = "slot:"
+	locator = strings.TrimSpace(locator)
+	if !strings.HasPrefix(locator, prefix) {
+		return 0
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(locator[len(prefix):]), 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func (s *Service) pickStorageNode() (*domainmedia.StorageNode, error) {

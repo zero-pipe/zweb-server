@@ -60,7 +60,7 @@
 
 <script>
 import { listDevices, listDeviceChannels } from '@/api/device'
-import { listCloudRecords, deleteCloudRecord } from '@/api/record'
+import { listCloudRecords, deleteCloudRecord, playCloudRecord } from '@/api/record'
 
 const DAY_MS = 24 * 3600 * 1000
 
@@ -157,11 +157,14 @@ export default {
       return { left: left + '%', width: width + '%' }
     },
     play(seg) {
-      if (!this.playBase) { this.$message.warning('未获取到存储节点，无法回放'); return }
-      const dur = seg.durationMs || (seg.endMs - seg.startMs)
-      const url = `${this.playBase}_${seg.slotId}.flv?start=0&end=${dur}`
       const title = `${this.channelName()} 回放 ${this.fmtClock(seg.startMs)}`
-      this.$player.openUrl(url, title)
+      // 新 ZCS：直连 FLV 会 404，须先由后端开回放源再拿可播地址。
+      playCloudRecord(seg.id, seg.startMs)
+        .then((d) => {
+          if (!d || !d.url) { this.$message.warning('回放地址无效'); return }
+          this.$player.openUrl(d.url, title)
+        })
+        .catch((e) => { this.$message.error((e && e.message) || '回放失败') })
     },
     del(row) {
       this.$confirm('删除后不可恢复，确定删除该录像片段吗？', '删除确认', {

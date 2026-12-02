@@ -207,7 +207,9 @@
 
 #### 2.7 E 切片：媒体节点与存储节点（自注册）
 
-> 节点由各自服务通过 **hook（启动注册 + 心跳）** 自动 upsert 入库，页面只做**改名 + 查看状态**，不做启停/增删/远程控制。
+> 节点由各自服务通过 **hook（启动注册 + 心跳）** 自动 upsert 入库，页面只做**改名 + 查看状态 + 删除离线节点**，不做启停/远程控制。
+> 删除仅针对**离线节点**（清理脏数据）：条件删除（`online=0` 才删，堵住与心跳的竞态）；在线节点置灰不可点、后端拒绝。
+> **删除存储节点时连带删除其名下云端录像片段记录**（`zws_cloud_record.storage_node_id` 为字符串快照，按 NodeID / IP 两值匹配；离线节点的片段已不可回放，留着即悬空数据）。删媒体节点不影响录像记录。
 > 在线判定：hook 心跳刷新 `online=1` 与 `last_hb`；后台巡检 `last_hb` 超过窗口（心跳 30s×3 ≈ 90s）未刷新置 `online=0`。
 > `secret` 为敏感字段，GORM/出参均 `json:"-"`，永不下发前端。
 
@@ -320,6 +322,8 @@
 > 录制统一由 **ZCS** 承担（MPEG-PS 落盘 + HTTP-FLV/RTSP 回放），ZMS 只做实时预览转封装。
 > **交互按设备维度**（一台设备一条录制配置，对其全部视频通道连续录制，无时段概念）；保留天数由 ZCS 全局配置决定。
 > **录像状态**（录制中/已停止/未添加）由后台看护器按 ZCS `record/list` 对齐回写，非手工维护。
+> **封口登记**：ZCS `on_record_object`（平台只录 PS，`format=1`、`locator="slot:<id>"`；`format` 缺省/0 视为 PS，兼容旧版 `on_record_ps` 回调）；看护器另以 `record/query` 周期对账补录漏收片段——**只按 `(channel_key, slot_id)` 补缺失，不覆盖 webhook 已登记段**（status/时长/大小原样保留），避免把"残片"洗成"正常"。
+> 对账口径：`record/query` 只返回**已封口**对象（ZCS `state=SEALED`），单次上限 256 条；平台以回看窗口按 1 小时切片查询，避免截断。
 
 **`zws_record_plan` 设备录制配置**（一台设备一条）
 
@@ -337,7 +341,7 @@
 - `rec_state TINYINT`：0 未录制 / 1 录制中 / 2 异常（看护器回写）
 - `create_time / update_time VARCHAR(50)`
 
-**`zws_cloud_record` 云端录像片段**（ZCS `on_record_ps` 封口回调登记）
+**`zws_cloud_record` 云端录像片段**（ZCS `on_record_object` 封口回调登记；平台只录 PS，`format=1`，槽位号从 `locator="slot:<id>"` 解析）
 
 - `id` BIGINT PK AI
 - `device_id / channel_id BIGINT`（**真实落值**，用于按通道+时间检索）
@@ -628,7 +632,7 @@ erDiagram
 - **ONVIF 驱动分层**：业务接口在 `internal/application/onvif`（`Client`/`Factory` 接口 + 同步/心跳/事件用例），协议实现 `internal/infrastructure/onvifdrv`（包 3rdpart/onvif-go）；设备页「同步」与订阅开关经 `access` 按协议分发。播放/云台/预置位在批 5/6 落 `channeldrv.Driver` 时复用同一 Client。
 - **驱动抽象**：`internal/application/channeldrv.Driver`（play/ptz/预置位/capabilities）+ `EventDriver`/`EventSink`（事件订阅）。业务层只依赖接口。
 - **媒体**：外部 ZMS，经 `/index/api/*` 对接（批次 5 引入 mediakit 客户端 + `zws_media_server` 节点表）。
-- **录制/存储**：统一由 **ZCS（zstorage）** 承担（MPEG-PS 落盘 `.zslot` + RTSP 回放，`/index/api/zstorage/*`）。**不做 ZMS 的 MP4 录制**；ZMS 仅负责实时预览转封装。录制片段封口经 ZCS `on_record_ps` hook 登记 `zws_cloud_record`，`record/query` 用于对账/补录。
+- **录制/存储**：统一由 **ZCS（zstorage）** 承担（MPEG-PS 落盘 `.zslot` + RTSP 回放，`/index/api/zstorage/*`）。**不做 ZMS 的 MP4 录制**；ZMS 仅负责实时预览转封装。平台录制契约为 **PS**：`record/start` 固定 `format=1`；录制片段封口经 ZCS `on_record_object` hook 登记 `zws_cloud_record`（`format=1`，槽位号从 `locator="slot:<id>"` 解析），看护器周期用 `record/query` 对账补录（兜底 webhook 丢失）。
 - **预览取流生命周期（稳流，防“转圈/黑屏”）**：会话按**引用计数**管理（网页观看者 + 录制），预览关闭/录制停止只释放各自引用，**互不掐流**；观看者每 20s 心跳 `POST /channels/:id/live/heartbeat`，45s 无心跳自动释放（覆盖关页面/崩溃）。**取流看护器**每 5s 巡检 ZMS `media/list` 的码率与 `gopCount` 增长，判定“断流 / 长时间无 I 帧”，异常自动重建（GB：清理同名残留→重开 RTP→重新 INVITE；ONVIF：重拉代理），流名与播放地址保持不变，前端自愈；重建按指数退避（5s→60s），设备离线时暂停重试；媒体节点切换时心跳响应回带新地址，前端自动切播。
 - **能力两层**：协议静态矩阵 `zws_protocol_operation`（种子=play/event/ptz/preset）+ 通道三态 `zws_capability`。云台/预置位仅客户端播放器用。
 - **事件与报警（D 切片）**：表结构契约见 §1 数据模型 §2.6，批次 3/4 落地时同步 DDL/GORM。订阅交互见 §5 页面业务矩阵「设备订阅开关」。
@@ -733,7 +737,7 @@ erDiagram
 
 - **播放器模块** `frontend/src/components/player/`（全局单例插件）
   - 入口：`this.$player.open({ id, name, role })` 播放通道实时流；`this.$player.openUrl(url, title)` 播放直链（云端录像等点播）；`this.$player.close()`。
-  - 结构：`index.js` 用 `Vue.observable` 维护唯一播放状态并注册为插件（`main.js` 中 `Vue.use`）；`PlayerHost.vue` 只挂一次（`layout/components/AppMain.vue`），负责把状态绑定到 `PlayerDialog`；`PlayerDialog.vue` 是唯一弹窗；`Jessibuca.vue` 是唯一播放引擎。实时预览**统一走 WS-FLV（wasm 解码），不提供 HTTP-FLV 实时预览**；点播/回放（云端录像）仍 HTTP-FLV。
+  - 结构：`index.js` 用 `Vue.observable` 维护唯一播放状态并注册为插件（`main.js` 中 `Vue.use`）；`PlayerHost.vue` 只挂一次（`layout/components/AppMain.vue`），负责把状态绑定到 `PlayerDialog`；`PlayerDialog.vue` 是唯一弹窗；`Jessibuca.vue` 是唯一播放引擎。实时预览**统一走 HTTP-FLV（MSE 原生解码）**；**WS-FLV 已弃用**（ZMS ws 输出只发连接瞬间缓存 GOP 后断流，真机验证效果差）；点播/回放（云端录像）同为 HTTP-FLV。
   - 页面**不得**再自带 `PlayerDialog`/播放状态（历史上各页各持一份，切换页面会丢弹窗、关不干净流）。
   - 弹窗已打开时可换通道（全局模块覆盖同一弹窗）：先 `live/stop` 旧通道，再起新流；换地址/换实例必须重建播放引擎（同一引擎直接 `play(newUrl)` 会留下“有数据无解码”的假死 MSE）。
   - **加载态必须浅色**：与整体浅色界面一致（品牌色旋转环 + 呼吸条，**只放动画、不放任何文字**），**出首帧前一直保持加载态**；首帧渲染后加载态淡出、舞台才切深色（`.is-live`），视频层在首帧前隐藏，杜绝“加载动画 → 黑帧 → 画面”的闪烁。25s 未出画转错误卡片（可重试），不得无限转圈，也不得在地址拿到就把加载态收掉。
@@ -985,24 +989,23 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 #### /mediaServer 媒体节点 与 /storageNode 存储节点（E 切片，自注册展示）
 
-> ZMS（媒体）与 ZCS（存储）通过 **hook 启动注册 + 心跳** 自动 upsert 入库；页面**只做改名 + 查看状态**，不提供启停/增删/远程控制。
+> ZMS（媒体）与 ZCS（存储）通过 **hook 启动注册 + 心跳** 自动 upsert 入库；页面**只做改名 + 查看状态 + 删除离线节点**，不提供启停/远程控制。
+> 删除仅针对**离线节点**（清理脏数据，如旧实例/错误注册），**在线节点删除置灰不可点**，后端同样拒绝。
 > hook 入口为公开的 `POST /index/hook/:event`（无鉴权）；ZMS 用 `on_server_started/keepalive`，ZCS 用 `on_storage_started/keepalive`。
 > 在线态：心跳刷新 `online=1`；后台巡检 `last_hb` 超窗口（90s）置离线。
 
 **/mediaServer 媒体节点**
 
 - 列表列：节点名称（可改名）/ IP / HTTP端口 / RTSP端口 / RTMP端口 / 状态（在线·离线）/ 最近心跳 / 版本。
-- 行操作：改名（就地编辑 + 保存）。顶部：刷新。
+- 行操作：改名（就地编辑 + 保存）；**删除**（仅离线可点，二次确认，删除后刷新列表）。顶部：刷新。
 - 不展示：`id`、`secret`、`hook_index` 等系统/敏感层。
-- 空态：「暂无媒体节点，启动 ZMS 并配置 hook 后自动注册」。
-- 接口：`GET /api/v1/media-servers`、`PUT /api/v1/media-servers/:id`（body `{name}`）。
+- 接口：`GET /api/v1/media-servers`、`PUT /api/v1/media-servers/:id`（body `{name}`）、`DELETE /api/v1/media-servers/:id`（在线节点返回失败）。
 
 **/storageNode 存储节点**（存储管理下，`基础设施` 之后）
 
 - 列表列：节点名称（可改名）/ IP / HTTP端口 / 回放RTSP端口 / 容量(已用/总 GB) / 槽位(空闲/总) / 状态 / 最近心跳 / 版本。
-- 行操作：改名（就地编辑 + 保存）。顶部：刷新。
-- 空态：「暂无存储节点，启动 ZCS 并配置 hook 后自动注册」。
-- 接口：`GET /api/v1/storage-nodes`、`PUT /api/v1/storage-nodes/:id`（body `{name}`）。
+- 行操作：改名（就地编辑 + 保存）；**删除**（仅离线可点，二次确认；**连带删除该节点名下云端录像片段记录**，删除后刷新列表）。顶部：刷新。
+- 接口：`GET /api/v1/storage-nodes`、`PUT /api/v1/storage-nodes/:id`（body `{name}`）、`DELETE /api/v1/storage-nodes/:id`（在线节点返回失败）。
 
 #### /infra 基础设施（切片 G，配置页）
 
@@ -1044,8 +1047,8 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 
 #### 弹窗播放器（web，纯播放）与 /mediaSession 媒体会话
 
-> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。播放器为**全局单例模块**（见 §3.7）：页面统一 `this.$player.open({id,name,role})` 调起（点播直链用 `openUrl`），全站只有一个 `PlayerDialog` 实例。引擎 **Jessibuca**：**实时预览统一走 WS-FLV（wasm 解码，绕开 MSE 缓冲/僵尸问题，换地址直接重建），不再提供 HTTP-FLV 实时预览**；点播/回放（云端录像 ZCS）仍走 HTTP-FLV。沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
-> 取流链路：`POST /api/v1/channels/:id/live/start` → 选在线媒体节点→`rtp/open`→SIP INVITE→返回 `urls`（`flv/hls/rtsp/whep/ws`）；实时预览取 `ws`（`ws://<节点IP>:<httpPort>/live/<设备内码>_<通道内码>.flv`），缺省回退 `flv`。关闭弹窗 → `POST /api/v1/channels/:id/live/stop`（BYE + 关 RTP + 关流）。
+> 通道列表「播放」→ **页面内弹窗播放**（不再新标签）。播放器为**全局单例模块**（见 §3.7）：页面统一 `this.$player.open({id,name,role})` 调起（点播直链用 `openUrl`），全站只有一个 `PlayerDialog` 实例。引擎 **Jessibuca**：**实时预览统一走 HTTP-FLV（MSE 原生解码，真机验证 WS-FLV 效果差已弃用，换地址直接重建）**；点播/回放（云端录像 ZCS）同为 HTTP-FLV。沿用旧平台成熟的首帧/卡死看门狗与缓冲逻辑。**只播放，不含云台/预置位**（这些仅 zplayer）。
+> 取流链路：`POST /api/v1/channels/:id/live/start` → 选在线媒体节点→`rtp/open`→SIP INVITE→返回 `urls`（`flv/hls/rtsp/whep/ws`）；实时预览取 `flv`（`http://<节点IP>:<httpPort>/live/<设备内码>_<通道内码>.flv`），`ws`（WS-FLV）已弃用。关闭弹窗 → `POST /api/v1/channels/:id/live/stop`（BYE + 关 RTP + 关流）。
 > 依赖：在线媒体节点（ZMS）、GB28181 设备在线、`gb_sip_config` 已配置。
 
 - 组件：`index.js`（`$player` 插件 + 状态）+ `PlayerHost.vue`（挂在 AppMain）+ `PlayerDialog.vue`（唯一弹窗）+ `Jessibuca.vue`（唯一引擎）。页面不得自带弹窗/播放状态。
@@ -1072,14 +1075,15 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 #### /cloudRecord 云端录像（E 切片，按通道 + 按天时间轴回放，实现）
 
 > 不放大列表：选设备→通道→某一天，画**24h 时间轴**（蓝块=有录像）+ **当日片段小列表**；点片段/块一律**弹窗播放**，复用 `PlayerDialog`（Jessibuca）。
-> 回放直连 ZCS HTTP-FLV：`<playBase>_<slot>.flv?start=0&end=<段时长ms>`，其中 `playBase=http://<ZCS>:<httpPort>/playback/<设备内码>_<通道内码>`。ZCS 无会话内 seek，换片段即换 url 重播（同 zplayer）。
+> 回放走 HTTP-FLV，但**不能直连**：新 ZCS 下 FLV 路由只在回放 VOD 源已打开时出流，未打开直连会 404。故网页点「播放」先调后端 `POST /api/v1/cloud-records/:id/play`（内部先 `zstorage/playback/start` 打开源，再返回可用 `<app>/<stream>.flv?start=&end=` 地址），前端拿到 `url` 再 `$player.openUrl(url)`。ZCS 无会话内 seek，换片段即再次调用重开（同 zplayer）。
 
 - 顶部：设备下拉、通道下拉（仅 video_sensor）、日期选择 + 快捷「今天/昨天/前天」。
 - 主体：24h 轨道（每 6 小时刻度，录像片段着色块，hover 显示时间范围）+ 当日片段列表（时间范围/时长/大小/播放/**删除**）。
-- 删除片段：**不可恢复**（二次确认）。后端先调 ZCS `GET /index/api/zstorage/record/delete?slots=<slot>` 释放存储槽，**真正删成功后再删 `zws_cloud_record` 记录**；若片段正在回放或尚未封口（ZCS 只对已封口且无读者的槽生效）则失败保留并提示稍后重试。接口：`DELETE /api/v1/cloud-records/:id`。
+- 删除片段：**不可恢复**（二次确认）。后端以**对象身份**删除：先用 `record/query?channel=&start=&end=` 按“通道 + 段时间”解析该段当前 `object`（对象 id），再调 ZCS `GET /index/api/zstorage/record/delete?objects=<object>` 释放存储，**真正删成功后再删 `zws_cloud_record` 记录**；若片段正在回放或尚未封口（ZCS 只对已封口且无读者的对象生效）则失败保留并提示稍后重试。若 `record/query` 已查不到该段（数据已被覆盖/删除，如数据目录重置、槽位回收复用），视为已删除，直接清理记录、不再报错。接口：`DELETE /api/v1/cloud-records/:id`。
+  - 对象身份说明：ZCS 槽号会回收复用、删库会重置，**不能缓存对象 id**（重置后旧 id 可能指向别的段）。故每次删除/回放都实时向 ZCS（盘上权威数据）解析对象 id，按 `start_ms` 精确匹配；复用后的新段起始毫秒必然不同，不会误删/误播到新段。
   - 说明：ZCS 删除是把槽 `reset→FREE`（槽复用后覆盖），非安全擦除，但片段从系统内不再可访问/回放。
 - 保留天数说明：由 ZCS 存储节点全局配置决定，本页不单独设置。
-- 数据源：`GET /api/v1/cloud-records?channelId=&start=&end=`（查 `zws_cloud_record`，按 `channel_id+start_ms` 索引）；片段由 ZCS `on_record_ps` 封口回调登记（`POST /index/hook/on_record_ps`）。
+- 数据源：`GET /api/v1/cloud-records?channelId=&start=&end=`（查 `zws_cloud_record`，按 `channel_id+start_ms` 索引）；片段由 ZCS `on_record_object` 封口回调登记（`POST /index/hook/on_record_object`，`format=1`、`locator="slot:<id>"`），看护器另以 `record/query` 周期对账补录漏收片段。
 - 空态：`请选择设备与通道`、`该日暂无录像`。
 
 #### /region 行政区划 与 /group 业务分组（C 切片，实现）

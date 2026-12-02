@@ -683,7 +683,7 @@ CREATE TABLE `zws_map_config`
 -- ===========================================================================
 
 -- ===========================================================================
--- E. 录制与云端录像 —— 按设备连续录制（ZCS 落 PS）；云端录像片段由 on_record_ps 回调登记
+-- E. 录制与云端录像 —— 按设备连续录制（ZCS 落 PS）；云端录像片段由 on_record_object 回调登记（format=1，locator=slot:<id>）
 -- ===========================================================================
 
 DROP TABLE IF EXISTS `zws_record_plan`;
@@ -743,4 +743,4 @@ CREATE TABLE `zws_cloud_record`
     KEY `idx_channel_time` (`channel_id`, `start_ms`),
     KEY `idx_start_ms` (`start_ms`)
 ) ENGINE = InnoDB
-  DEFAULT CHARSET = utf8mb4 COMMENT ='云端录像片段（on_record_ps 封口登记）';
+  DEFAULT CHARSET = utf8mb4 COMMENT ='云端录像片段（on_record_object 封口登记，PS）';

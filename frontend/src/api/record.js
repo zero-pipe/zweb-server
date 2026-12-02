@@ -29,3 +29,9 @@ export function listCloudRecords(channelId, startMs, endMs) {
 export function deleteCloudRecord(id) {
   return request.delete(`/cloud-records/${id}`)
 }
+
+// 打开回放源并取可播地址（新 ZCS 下直连 FLV 会 404，须后端先 playback/start）
+// 返回 {url,startMs,durationMs}
+export function playCloudRecord(id, startMs) {
+  return request.post(`/cloud-records/${id}/play`, { startMs })
+}
