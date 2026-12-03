@@ -585,6 +585,7 @@ INSERT INTO `zws_dict_item` (`type_code`, `value`, `label`, `sort`, `enabled`, `
 ('device_type', 'remote_dome',     '遥控半球', 5, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('device_type', 'multi_panorama',  '多目全景', 6, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('device_type', 'multi_split',     '多目分割', 7, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('device_type', 'nvr',             'NVR',    8, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('device_type', 'other',           '其他',    99, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('channel_type', 'visible',        '可见光',  1, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('channel_type', 'thermal',        '热成像',  2, 1, 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),

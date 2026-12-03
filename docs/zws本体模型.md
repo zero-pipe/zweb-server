@@ -132,7 +132,7 @@
 - **`zws_dict_type`**：`code`（唯一）`/name/remark/builtin/sort`。内置类型 `builtin=1` 可停用不可删。
 - **`zws_dict_item`**：`(type_code, value)` 唯一，`label/sort/enabled/builtin`。
 - 内置类型与种子项：
-  - `device_type`：枪机/半球/球机/遥控枪机/遥控半球/多目全景/多目分割/其他
+  - `device_type`：枪机/半球/球机/遥控枪机/遥控半球/多目全景/多目分割/NVR/其他
   - `channel_type`：可见光/热成像/红外/测温/其他
   - `coordinate_system`：WGS84/CGCS2000/GCJ02/BD09
   - `manufacturer`：海康/大华/宇视/华为/其他
@@ -752,7 +752,7 @@ erDiagram
 设备在电子地图上的标记**必须按设备类型用对应图标**（让人看图即知是什么设备），**禁止用几何圆点/临时色块**。
 
 #### 8.1 类型来源
-图标类型以**数据字典 `device_type`** 为准（当前 8 类）。新增设备类型必须同时补齐对应图标映射，不得留空白。
+图标类型以**数据字典 `device_type`** 为准（当前 9 类）。新增设备类型必须同时补齐对应图标映射，不得留空白。
 
 #### 8.2 类型 → 图标（映射唯一来源）
 | device_type | 中文 | 图标 id | 形态 |
@@ -764,6 +764,7 @@ erDiagram
 | remote_dome | 遥控半球 | `dome_remote` | 半球+遥控标识 |
 | multi_panorama | 多目全景 | `panorama` | 多镜头全景 |
 | multi_split | 多目分割 | `multi_split` | 多画面分割 |
+| nvr | NVR | `nvr` | 硬盘录像机（机箱+硬盘位） |
 | other | 其他 | `camera` | 通用摄像头 |
 
 #### 8.3 状态（四态，纯矢量自绘）

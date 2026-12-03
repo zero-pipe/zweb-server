@@ -1,5 +1,5 @@
 // 电子地图设备图标规范与生成器（唯一来源，见 docs/zws本体模型.md §3-8）。
-// 移植自设计规范 HTML：8 类设备图形 × 4 种状态，统一底边中点锚点（图形底边对齐 y=36），状态切换零位移。
+// 移植自设计规范 HTML：9 类设备图形 × 4 种状态，统一底边中点锚点（图形底边对齐 y=36），状态切换零位移。
 // 说明：规范 HTML 为深色预览，「在线」为白色；本项目底图为高德浅色，故用设计令牌把主体色调为
 //      在线=深蓝、选中=品牌蓝、离线=灰，图形/四态/锚点完全一致。
 
@@ -12,6 +12,7 @@ const DICT_TYPE_MAP = {
   dome_remote: 'dome_remote', remote_dome: 'dome_remote', '5': 'dome_remote',
   panorama: 'panorama', multi_panorama: 'panorama', '6': 'panorama',
   multi_split: 'multi_split', split: 'multi_split', '7': 'multi_split',
+  nvr: 'nvr', '9': 'nvr',
   camera: 'camera', generic: 'camera', other: 'camera', '8': 'camera'
 }
 
@@ -78,6 +79,15 @@ function buildDeviceShape(type, style) {
         <rect x="25" y="14" width="10" height="10" rx="1.5" fill="${fill}" />
         <rect x="13" y="26" width="10" height="10" rx="1.5" fill="${fill}" />
         <rect x="25" y="26" width="10" height="10" rx="1.5" fill="${fill}" />`
+    case 'nvr':
+      return `
+        <rect x="11" y="15" width="26" height="14" rx="2.5" fill="${fill}" />
+        <rect x="14" y="31" width="20" height="5" rx="1" fill="${fill}" />
+        <circle cx="16" cy="21.5" r="1.9" fill="${cutout}" />
+        <rect x="20" y="19.7" width="8" height="1.5" rx="0.75" fill="${cutout}" />
+        <rect x="20" y="23" width="8" height="1.5" rx="0.75" fill="${cutout}" />
+        <circle cx="32.5" cy="21.5" r="1.1" fill="${cutout}" />
+        <rect x="17" y="33.1" width="14" height="1.4" rx="0.7" fill="${cutout}" />`
     case 'camera':
     default:
       return `
