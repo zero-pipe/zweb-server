@@ -94,7 +94,7 @@ type SimpleOK struct {
 }
 
 type CloudSegment struct {
-	SegmentID  int64 `json:"segmentId"`
+	SegmentID  int64 `json:"segmentId"` // 服务端生成的片段标识（不透明）。存储来源由服务端按通道反查，客户端不感知，原样回传即可
 	SlotID     int64 `json:"slotId"`
 	StartMs    int64 `json:"startMs"`
 	EndMs      int64 `json:"endMs"`
@@ -109,8 +109,8 @@ type PlaybackSegmentsResult struct {
 }
 
 type PlaybackStartRequest struct {
-	SegmentID int64 `json:"segmentId"`
-	StartMs   int64 `json:"startMs"` // 期望起播的绝对时间（epoch 毫秒），落在片段内任意位置
+	SegmentID int64 `json:"segmentId"` // 查询返回的片段标识，原样回传；服务端据此路由到对应存储来源
+	StartMs   int64 `json:"startMs"`   // 期望起播的绝对时间（epoch 毫秒），落在片段内任意位置
 }
 
 type PlaybackStartResult struct {

@@ -13,6 +13,21 @@ const (
 	ModeActive  = "active"  // 平台主动连接（ONVIF）
 )
 
+// 内置设备类型（字典 device_type 的值；用于存储来源默认值等系统判定）。
+// 其余设备类型为字典数据，业务代码按需引用值，不在此穷举。
+const (
+	TypeNVR = "nvr" // 硬盘录像机（自带本地存储）
+)
+
+// 存储来源（zws_device.storage_kind）：决定回放录像时走哪条链路。
+//   - cloud：平台云端录像（ZCS）——非 NVR 设备默认；NVR 加入云端录制后也切换为 cloud。
+//   - device：设备本地存储（NVR 硬盘等），回放走设备接入协议（GB/ONVIF 设备侧）。
+// 客户端（zplayer）不感知该字段，只认通道+时间，由服务端按通道反查。
+const (
+	StorageCloud  = "cloud"  // 云端存储（ZCS）
+	StorageDevice = "device" // 设备本地存储
+)
+
 // 设备注册状态。
 const (
 	StatusOn  = "ON"
@@ -30,11 +45,13 @@ type Device struct {
 	Firmware     string `json:"firmware"`
 	SerialNumber string `json:"serialNumber"`
 	DeviceType   string `json:"deviceType"`
-	Online       bool   `json:"online"`
-	Enabled      bool   `json:"enabled"`
-	Status       string `json:"status"`
-	CreateTime   string `json:"createTime"`
-	UpdateTime   string `json:"updateTime"`
+	// StorageKind 存储来源：cloud 云端（ZCS）/ device 设备本地（NVR）。回放按此反查链路。
+	StorageKind string `json:"storageKind"`
+	Online      bool   `json:"online"`
+	Enabled     bool   `json:"enabled"`
+	Status      string `json:"status"`
+	CreateTime  string `json:"createTime"`
+	UpdateTime  string `json:"updateTime"`
 }
 
 // Binding 设备接入绑定（1:1）。
@@ -83,6 +100,7 @@ type Patch struct {
 	Firmware     *string  `json:"firmware"`
 	SerialNumber *string  `json:"serialNumber"`
 	DeviceType   *string  `json:"deviceType"`
+	StorageKind  *string  `json:"storageKind"`
 	Enabled      *bool    `json:"enabled"`
 	Longitude    *float64 `json:"longitude"`
 	Latitude     *float64 `json:"latitude"`
@@ -115,6 +133,8 @@ type Repository interface {
 	// ListDevices 分页设备列表；protocol/status/deviceType 为空表示不过滤（status: online|offline）。
 	ListDevices(page, count int, query, protocol, status, deviceType string) ([]*Summary, int64, error)
 	SetOnline(id int64, online bool, status string) error
+	// SetStorageKind 仅更新存储来源（录制开启切云端等场景）。
+	SetStorageKind(id int64, kind string) error
 	DeleteDevice(id int64) error
 
 	UpsertBinding(b *Binding) error

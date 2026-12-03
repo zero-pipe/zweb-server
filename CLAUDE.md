@@ -17,7 +17,9 @@
 - **前端复用模块**：播放器升级为全局单例插件 `this.$player.open/openUrl`（单弹窗、浅色加载态持续到首帧、换通道/换地址重建播放引擎）；电子地图画布抽为可复用 `components/map/MapCanvas.vue`，`/map` 只做编排
 - **客户端 API 契约（zplayer-base 桌面客户端）**：`api/openapi.json` 为 SSOT（`make api` 生成 Go/C++ 类型与路径常量，`make api-check` 防漂移，已进 `verify-local`）；`/api/v1/client/*`（统一目录树 / 直播 / 云台 / 预置位 / 云端回放）；服务端 PTZ 按协议分发（GB 复用 access，ONVIF 补透传）；客户端已改按契约对接。**铁律：双击通道只播放，云台/预置位仅用户手动触发**（详见 `docs/zws本体模型.md` §2 客户端 API 契约）
 
-**后续规划（未开始）**：国标级联（上级/下级平台注册与目录推送，协议库已带 `cascade.Client`）+ 设备接入插件化（收敛 `preview.create`/`access` 的协议分支到 `channeldrv.Registry`，见 `docs/zws本体模型.md` §2「扩展点与后续规划」）
+- **设备存储与云端存储区分（Phase 0 地基）**：`zws_device.storage_kind`（cloud/device）为回放链路唯一判定；添加 NVR 默认 `device`；回放按通道反查来源分发（`record.SegmentProvider`，云=ZCS 已实现、设备本地=预留）；NVR 开启云端录制自动切 `cloud`。**客户端契约不变**（只认通道+时间+不透明片段标识）。真实 NVR 设备侧回放（`channeldrv.PlaybackDriver`：GB 设备检索/回放、ONVIF Profile G）为 Phase 1
+
+**后续规划（未开始）**：国标级联（上级/下级平台注册与目录推送，协议库已带 `cascade.Client`）+ 设备接入插件化（收敛 `preview.create`/`access` 的协议分支到 `channeldrv.Registry`，见 `docs/zws本体模型.md` §2「扩展点与后续规划」）+ **存储 Phase 1**（真实 NVR 设备侧录像查询/回放，GB28181·ONVIF 实现 `PlaybackDriver`）
 
 **路线图**（详见 `docs/zws本体模型.md` §2 设备接入实施计划）：
 
@@ -34,7 +36,7 @@
 **本期范围契约（做 / 不做，硬边界）**：
 - 协议：只做 **gb28181 / onvif**。
 - 能力（协议层）：**预览 / 云台 / 预置位 / 事件订阅**。其中**云台与预置位仅经接口提供给客户端播放器**；**web 播放器只做播放，不做云台/预置位 UI**。
-- **不做**：国标级联（上级/下级平台）、**国标设备侧**的录像查询/回放（经设备检索、回放）；**平台自录（ZCS）的云端录像回放除外**（见 E 切片）。
+- **不做**：国标级联（上级/下级平台）、**国标设备侧**的录像查询/回放（经设备检索、回放）——本期仅预留接口 `channeldrv.PlaybackDriver` 与 `record.SegmentProvider(device)`（Phase 1 实现），**平台自录（ZCS）的云端录像回放除外**（见 E 切片）。
 - 预览依赖外部 ZMS 媒体服务器（已具备实例）。
 - **录制/回放统一由 ZCS（zstorage）承担**（PS 落盘 + RTSP 回放）；**不使用 ZMS 的 MP4 录制**。ZMS 只做实时预览转封装，不做录像归档。
 

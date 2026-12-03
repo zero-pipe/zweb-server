@@ -18,6 +18,13 @@
               <el-option v-for="it in dicts.device_type" :key="it.value" :label="it.label" :value="it.value" />
             </el-select>
           </el-form-item>
+          <el-form-item label="存储类型">
+            <el-select v-model="form.storageKind" style="width: 100%">
+              <el-option label="云端存储" value="cloud" />
+              <el-option label="设备本地存储" value="device" />
+            </el-select>
+            <span class="hint">NVR 默认设备本地；加入云端录像后由系统统一切换为云端</span>
+          </el-form-item>
           <el-form-item label="厂商">
             <el-select v-model="form.manufacturer" clearable placeholder="请选择" style="width: 100%">
               <el-option v-for="it in dicts.manufacturer" :key="it.value" :label="it.label" :value="it.value" />
@@ -161,7 +168,7 @@ export default {
   methods: {
     emptyForm() {
       return {
-        name: '', deviceType: '', manufacturer: '', model: '', serialNumber: '', enabled: true,
+        name: '', deviceType: '', storageKind: 'cloud', manufacturer: '', model: '', serialNumber: '', enabled: true,
         address: '', longitude: '', latitude: '', geoCoordSys: '', remark: '', tags: ''
       }
     },
@@ -189,6 +196,7 @@ export default {
           this.form = {
             name: dev.name || '',
             deviceType: dev.deviceType || '',
+            storageKind: dev.storageKind || 'cloud',
             manufacturer: dev.manufacturer || '',
             model: dev.model || '',
             serialNumber: dev.serialNumber || '',
@@ -246,6 +254,7 @@ export default {
       const patch = {
         name: f.name.trim(),
         deviceType: f.deviceType || '',
+        storageKind: f.storageKind || 'cloud',
         manufacturer: f.manufacturer || '',
         model: f.model || '',
         serialNumber: f.serialNumber || '',

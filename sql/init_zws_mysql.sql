@@ -85,6 +85,7 @@ CREATE TABLE `zws_device`
     `firmware`      VARCHAR(255) DEFAULT NULL COMMENT '固件版本',
     `serial_number` VARCHAR(255) DEFAULT NULL COMMENT '序列号',
     `device_type`   VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '设备类型（字典 device_type）',
+    `storage_kind`  VARCHAR(16)  NOT NULL DEFAULT 'cloud' COMMENT '存储来源（cloud 云端 ZCS / device 设备本地 NVR）',
     `online`        TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '运行时在线',
     `enabled`       TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '是否启用（停用不参与调度）',
     `status`        VARCHAR(32)  NOT NULL DEFAULT 'OFF' COMMENT '注册状态',

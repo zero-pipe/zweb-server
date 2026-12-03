@@ -42,6 +42,13 @@
             <el-option v-for="it in dicts.device_type" :key="it.value" :label="it.label" :value="it.value" />
           </el-select>
         </el-form-item>
+        <el-form-item label="存储类型">
+          <el-select v-model="form.storageKind" style="width: 100%">
+            <el-option label="云端存储" value="cloud" />
+            <el-option label="设备本地存储" value="device" />
+          </el-select>
+          <span class="hint">NVR 默认设备本地；加入云端录像后统一切换为云端</span>
+        </el-form-item>
       </el-form>
     </div>
 
@@ -116,7 +123,7 @@ export default {
       step: 1,
       protocol: 'gb28181',
       submitting: false,
-      form: { name: '', manufacturer: '', deviceType: '' },
+      form: { name: '', manufacturer: '', deviceType: '', storageKind: 'cloud' },
       gb: { deviceId: '', password: '', charset: 'GB2312', mediaServerId: 'auto' },
       onvif: { ip: '', port: 80, username: 'admin', password: '' },
       dicts: { manufacturer: [], device_type: [] }
@@ -135,6 +142,12 @@ export default {
   mounted() {
     getDictItems('manufacturer').then((items) => { this.dicts.manufacturer = items })
     getDictItems('device_type').then((items) => { this.dicts.device_type = items })
+  },
+  watch: {
+    // 选择 NVR 时默认设备本地存储，其它类型默认云端（用户仍可改）。
+    'form.deviceType'(v) {
+      this.form.storageKind = v === 'nvr' ? 'device' : 'cloud'
+    }
   },
   methods: {
     goNext() {
@@ -157,7 +170,8 @@ export default {
         protocol: this.protocol,
         name: (this.form.name || '').trim(),
         manufacturer: this.form.manufacturer || '',
-        deviceType: this.form.deviceType || ''
+        deviceType: this.form.deviceType || '',
+        storageKind: this.form.storageKind || 'cloud'
       }
       if (this.protocol === 'gb28181') {
         payload.gb = {
@@ -187,7 +201,7 @@ export default {
       this.step = 1
       this.protocol = 'gb28181'
       this.submitting = false
-      this.form = { name: '', manufacturer: '', deviceType: '' }
+      this.form = { name: '', manufacturer: '', deviceType: '', storageKind: 'cloud' }
       this.gb = { deviceId: '', password: '', charset: 'GB2312', mediaServerId: 'auto' }
       this.onvif = { ip: '', port: 80, username: 'admin', password: '' }
     }
@@ -248,4 +262,5 @@ export default {
 }
 .base-form { margin-top: $space3; }
 .tip { margin-bottom: $space3; }
+.hint { color: $textHint; font-size: $fontSizeXs; margin-left: $space2; }
 </style>

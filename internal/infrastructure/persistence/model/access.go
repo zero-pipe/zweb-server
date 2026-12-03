@@ -16,6 +16,7 @@ type Device struct {
 	Firmware     string  `gorm:"column:firmware;size:255" json:"firmware"`
 	SerialNumber string  `gorm:"column:serial_number;size:255" json:"serialNumber"`
 	DeviceType   string  `gorm:"column:device_type;size:64" json:"deviceType"`
+	StorageKind  string  `gorm:"column:storage_kind;size:16" json:"storageKind"`
 	Online       bool    `gorm:"column:online" json:"online"`
 	Enabled      bool    `gorm:"column:enabled" json:"enabled"`
 	Status       string  `gorm:"column:status;size:32" json:"status"`

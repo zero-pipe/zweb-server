@@ -56,6 +56,7 @@
           "type": { "type": "string", "enum": ["region", "group", "device", "channel"] },
           "name": { "type": "string" },
           "kind": { "type": "string", "description": "region/group 为空；device=协议(gb28181|onvif)；channel=通道类型(video_sensor 等)" },
+          "deviceType": { "type": "string", "description": "device 节点：设备类型字典值(bullet/dome/ptz/remote_ptz/remote_dome/multi_panorama/multi_split/nvr/other)，其余类型为空" },
           "online": { "type": "boolean" },
           "hasChildren": { "type": "boolean" },
           "deviceCount": { "type": "integer", "format": "int64" },
@@ -140,7 +141,7 @@
       "CloudSegment": {
         "type": "object",
         "properties": {
-          "segmentId": { "type": "integer", "format": "int64" },
+          "segmentId": { "type": "integer", "format": "int64", "description": "服务端生成的片段标识（不透明）。存储来源由服务端按通道反查，客户端不感知，原样回传即可" },
           "slotId": { "type": "integer", "format": "int64" },
           "startMs": { "type": "integer", "format": "int64" },
           "endMs": { "type": "integer", "format": "int64" },
@@ -160,7 +161,7 @@
         "type": "object",
         "required": ["segmentId", "startMs"],
         "properties": {
-          "segmentId": { "type": "integer", "format": "int64" },
+          "segmentId": { "type": "integer", "format": "int64", "description": "查询返回的片段标识，原样回传；服务端据此路由到对应存储来源" },
           "startMs": { "type": "integer", "format": "int64", "description": "期望起播的绝对时间（epoch 毫秒），落在片段内任意位置" }
         }
       },

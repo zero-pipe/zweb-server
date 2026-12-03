@@ -20,6 +20,7 @@ var (
 	ErrONVIFAddrInvalid = errors.New("请输入设备 IP")
 	ErrONVIFAddrExists  = errors.New("该 IP:端口 已存在")
 	ErrDeviceNotFound   = errors.New("设备不存在")
+	ErrBadStorageKind   = errors.New("存储类型非法（cloud/device）")
 )
 
 const timeLayout = "2006-01-02 15:04:05"
@@ -91,8 +92,25 @@ type CreateInput struct {
 	Name         string      `json:"name"`
 	Manufacturer string      `json:"manufacturer"`
 	DeviceType   string      `json:"deviceType"`
+	StorageKind  string      `json:"storageKind"`
 	GB           *GBInput    `json:"gb"`
 	ONVIF        *ONVIFInput `json:"onvif"`
+}
+
+// normalizeStorageKind 归一化存储来源：空值按设备类型给默认（NVR→设备本地，其余→云端），
+// 显式值只接受 cloud/device。不做运行时“自动探测”，来源以落库字段为准。
+func normalizeStorageKind(kind, deviceType string) (string, error) {
+	switch k := strings.TrimSpace(kind); k {
+	case "":
+		if strings.TrimSpace(deviceType) == device.TypeNVR {
+			return device.StorageDevice, nil
+		}
+		return device.StorageCloud, nil
+	case device.StorageCloud, device.StorageDevice:
+		return k, nil
+	default:
+		return "", ErrBadStorageKind
+	}
 }
 
 // Create 添加设备（设备主表 + 接入绑定）。
@@ -103,10 +121,15 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*device.Detail, e
 	}
 	now := s.now().Format(timeLayout)
 
+	kind, err := normalizeStorageKind(in.StorageKind, in.DeviceType)
+	if err != nil {
+		return nil, err
+	}
 	d := &device.Device{
 		Name:         name,
 		Manufacturer: strings.TrimSpace(in.Manufacturer),
 		DeviceType:   strings.TrimSpace(in.DeviceType),
+		StorageKind:  kind,
 		Online:       false,
 		Enabled:      true,
 		Status:       device.StatusOff,
@@ -226,6 +249,13 @@ func (s *Service) Update(ctx context.Context, id int64, p device.Patch) (*device
 	if d == nil {
 		return nil, ErrDeviceNotFound
 	}
+	if p.StorageKind != nil {
+		kind, err := normalizeStorageKind(*p.StorageKind, "")
+		if err != nil {
+			return nil, err
+		}
+		p.StorageKind = &kind
+	}
 	applyDevicePatch(d, p)
 	if strings.TrimSpace(d.Name) == "" {
 		return nil, ErrNameRequired
@@ -301,6 +331,9 @@ func applyDevicePatch(d *device.Device, p device.Patch) {
 	}
 	if p.DeviceType != nil {
 		d.DeviceType = strings.TrimSpace(*p.DeviceType)
+	}
+	if p.StorageKind != nil {
+		d.StorageKind = strings.TrimSpace(*p.StorageKind)
 	}
 	if p.Enabled != nil {
 		d.Enabled = *p.Enabled

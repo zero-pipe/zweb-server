@@ -27,6 +27,7 @@ func toDevice(m *model.Device) *device.Device {
 		Firmware:     m.Firmware,
 		SerialNumber: m.SerialNumber,
 		DeviceType:   m.DeviceType,
+		StorageKind:  m.StorageKind,
 		Online:       m.Online,
 		Enabled:      m.Enabled,
 		Status:       m.Status,
@@ -56,6 +57,7 @@ func (r *DeviceRepository) CreateDevice(d *device.Device) error {
 		Firmware:     d.Firmware,
 		SerialNumber: d.SerialNumber,
 		DeviceType:   d.DeviceType,
+		StorageKind:  d.StorageKind,
 		Online:       d.Online,
 		Enabled:      d.Enabled,
 		Status:       d.Status,
@@ -78,6 +80,7 @@ func (r *DeviceRepository) UpdateDevice(d *device.Device) error {
 		"firmware":      d.Firmware,
 		"serial_number": d.SerialNumber,
 		"device_type":   d.DeviceType,
+		"storage_kind":  d.StorageKind,
 		"enabled":       d.Enabled,
 		"update_time":   d.UpdateTime,
 	}).Error
@@ -202,6 +205,11 @@ func (r *DeviceRepository) SetOnline(id int64, online bool, status string) error
 		"online": online,
 		"status": status,
 	}).Error
+}
+
+// SetStorageKind 仅更新存储来源（cloud/device）。
+func (r *DeviceRepository) SetStorageKind(id int64, kind string) error {
+	return r.db.Model(&model.Device{}).Where("id = ?", id).Update("storage_kind", kind).Error
 }
 
 func (r *DeviceRepository) DeleteDevice(id int64) error {

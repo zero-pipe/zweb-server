@@ -121,6 +121,7 @@ func deviceErrCode(err error) int {
 	case errors.Is(err, deviceapp.ErrNameRequired),
 		errors.Is(err, deviceapp.ErrBadProtocol),
 		errors.Is(err, deviceapp.ErrGBCodeRequired),
+		errors.Is(err, deviceapp.ErrBadStorageKind),
 		errors.Is(err, deviceapp.ErrONVIFAddrInvalid):
 		return http.StatusBadRequest
 	default:

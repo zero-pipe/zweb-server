@@ -30,7 +30,55 @@ const (
 var (
 	ErrDeviceNotFound = errors.New("设备不存在")
 	ErrNoStorageNode  = errors.New("无在线的存储节点")
+	// ErrDeviceStoragePlayback 设备本地存储（NVR 硬盘等）回放尚未实现（Phase 1 预留）。
+	ErrDeviceStoragePlayback = errors.New("该设备使用本地存储，暂不支持设备录像回放")
 )
+
+// SegmentProvider 一种存储来源的录像查询/回放提供方（按设备 storage_kind 分发）。
+// cloud=平台云端录像（ZCS，已实现）；device=设备本地存储（NVR，Phase 1 实现）。
+// 客户端不感知来源：只按通道+时间/片段标识请求，由 record.Service 反查设备来源后分发。
+type SegmentProvider interface {
+	Source() string
+	List(ctx context.Context, ch *channel.Channel, dev *device.Device, fromMs, toMs int64) (*CloudRecordResult, error)
+	Start(ctx context.Context, ch *channel.Channel, dev *device.Device, segmentID, startMs int64) (*PlaybackResult, error)
+	Stop(ctx context.Context, ch *channel.Channel, dev *device.Device, segmentID int64) error
+}
+
+// cloudProvider 云端存储提供方：复用连续录制（ZCS）+ zws_cloud_record 回放逻辑。
+type cloudProvider struct{ s *Service }
+
+func (cloudProvider) Source() string { return device.StorageCloud }
+
+func (p cloudProvider) List(ctx context.Context, ch *channel.Channel, dev *device.Device, fromMs, toMs int64) (*CloudRecordResult, error) {
+	return p.s.listCloud(ctx, ch, dev, fromMs, toMs)
+}
+
+func (p cloudProvider) Start(ctx context.Context, ch *channel.Channel, dev *device.Device, segmentID, startMs int64) (*PlaybackResult, error) {
+	return p.s.startCloud(ctx, ch, dev, segmentID, startMs)
+}
+
+func (p cloudProvider) Stop(ctx context.Context, ch *channel.Channel, dev *device.Device, segmentID int64) error {
+	return p.s.stopCloud(ctx, ch, dev, segmentID)
+}
+
+// deviceProvider 设备本地存储提供方（NVR 硬盘等）。Phase 0 预留槽位：
+// 待 GB28181/ONVIF 实现 channeldrv.PlaybackDriver 后，在此经 Registry 分发到协议驱动。
+type deviceProvider struct{}
+
+func (deviceProvider) Source() string { return device.StorageDevice }
+
+func (deviceProvider) List(context.Context, *channel.Channel, *device.Device, int64, int64) (*CloudRecordResult, error) {
+	return nil, ErrDeviceStoragePlayback
+}
+
+func (deviceProvider) Start(context.Context, *channel.Channel, *device.Device, int64, int64) (*PlaybackResult, error) {
+	return nil, ErrDeviceStoragePlayback
+}
+
+// Stop 本地存储暂无平台侧会话，幂等空操作。
+func (deviceProvider) Stop(context.Context, *channel.Channel, *device.Device, int64) error {
+	return nil
+}
 
 // LiveStreamer 预览取流编排（preview.Service 适配）。返回 ZMS RTSP 地址供 ZCS 拉流录制。
 type LiveStreamer interface {
@@ -154,6 +202,8 @@ type Service struct {
 
 	playMu       sync.Mutex                // 保护 playSessions
 	playSessions map[int64]playbackSession // 片段id(segmentId) -> 已打开的回放源（供 stop 精确关闭）
+
+	providers map[string]SegmentProvider // storage_kind -> 提供方
 }
 
 // playbackSession 记录某片段当前已打开的回放 VOD 源。按 segmentId 索引而非通道，
@@ -165,8 +215,42 @@ type playbackSession struct {
 }
 
 func NewService(plans domainrecord.Repository, devices device.Repository, channels channel.Repository, nodes domainmedia.Repository, live LiveStreamer, store StorageClient) *Service {
-	return &Service{plans: plans, devices: devices, channels: channels, nodes: nodes, live: live, store: store,
+	s := &Service{plans: plans, devices: devices, channels: channels, nodes: nodes, live: live, store: store,
 		playSessions: make(map[int64]playbackSession)}
+	s.providers = map[string]SegmentProvider{
+		device.StorageCloud:  cloudProvider{s: s},
+		device.StorageDevice: deviceProvider{},
+	}
+	return s
+}
+
+// providerFor 按设备存储来源选择回放提供方；未知/空按云端（历史设备默认行为）。
+func (s *Service) providerFor(dev *device.Device) SegmentProvider {
+	if dev != nil {
+		if p, ok := s.providers[dev.StorageKind]; ok {
+			return p
+		}
+	}
+	return s.providers[device.StorageCloud]
+}
+
+// loadChannelDevice 载入通道及其设备（回放分发前统一校验归属）。
+func (s *Service) loadChannelDevice(channelID int64) (*channel.Channel, *device.Device, error) {
+	ch, err := s.channels.GetChannel(channelID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ch == nil {
+		return nil, nil, errors.New("通道不存在")
+	}
+	dev, err := s.devices.GetDevice(ch.DeviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if dev == nil {
+		return nil, nil, ErrDeviceNotFound
+	}
+	return ch, dev, nil
 }
 
 // ListDevices 设备录制总览。
@@ -330,6 +414,13 @@ func (s *Service) Enable(ctx context.Context, deviceID int64) error {
 	if err := s.plans.ReplacePlanChannels(plan.ID, planChs); err != nil {
 		return err
 	}
+	// 设备加入云端录制后，存储来源统一切换为云端（NVR 不再走设备本地录像属性）。
+	// 停止录制不回切（历史云端片段需继续可回放），详见 docs「存储来源与回放路由」。
+	if dev.StorageKind != device.StorageCloud {
+		if err := s.devices.SetStorageKind(dev.ID, device.StorageCloud); err != nil {
+			return err
+		}
+	}
 	return firstErr
 }
 
@@ -428,18 +519,20 @@ func (s *Service) setState(channelKey string, cur, want int) {
 	_ = s.plans.SetChannelRecState(channelKey, want)
 }
 
-// ListCloud 查询某通道某天（毫秒区间）的云端录像片段，含回放基址。
+// ListCloud 查询某通道某天（毫秒区间）的录像片段，含回放基址。
+// 按设备存储来源分发：云端（ZCS）或设备本地（NVR，预留）。
 func (s *Service) ListCloud(ctx context.Context, channelID, fromMs, toMs int64) (*CloudRecordResult, error) {
-	ch, err := s.channels.GetChannel(channelID)
-	if err != nil || ch == nil {
-		return nil, errors.New("通道不存在")
+	ch, dev, err := s.loadChannelDevice(channelID)
+	if err != nil {
+		return nil, err
 	}
-	dev, err := s.devices.GetDevice(ch.DeviceID)
-	if err != nil || dev == nil {
-		return nil, ErrDeviceNotFound
-	}
+	return s.providerFor(dev).List(ctx, ch, dev, fromMs, toMs)
+}
+
+// listCloud 云端录像片段查询（ZCS + zws_cloud_record）。
+func (s *Service) listCloud(ctx context.Context, ch *channel.Channel, dev *device.Device, fromMs, toMs int64) (*CloudRecordResult, error) {
 	key := liveStream(dev, ch)
-	recs, err := s.plans.ListCloudRecords(channelID, fromMs, toMs)
+	recs, err := s.plans.ListCloudRecords(ch.ID, fromMs, toMs)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +547,7 @@ func (s *Service) ListCloud(ctx context.Context, channelID, fromMs, toMs int64) 
 	if node, e := s.pickStorageNode(); e == nil {
 		playBase = fmt.Sprintf("http://%s:%d/playback/%s", node.IP, node.HTTPPort, key)
 	}
-	return &CloudRecordResult{ChannelID: channelID, ChannelKey: key, PlayBase: playBase, Segments: segs}, nil
+	return &CloudRecordResult{ChannelID: ch.ID, ChannelKey: key, PlayBase: playBase, Segments: segs}, nil
 }
 
 // PlaybackResult 云端回放起播结果：RTSP 地址 + 起播点/剩余时长。
@@ -466,12 +559,22 @@ type PlaybackResult struct {
 
 // Playback 按录像片段 + 绝对起播时间生成回放地址（客户端 API 用，校验通道归属）。
 // startMs 允许落在片段内任意位置；越界自动收敛到片段边界。
+// 按设备存储来源分发：云端（ZCS）或设备本地（NVR，预留）。客户端只回传不透明的 segmentId。
 func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs int64) (*PlaybackResult, error) {
+	ch, dev, err := s.loadChannelDevice(channelID)
+	if err != nil {
+		return nil, err
+	}
+	return s.providerFor(dev).Start(ctx, ch, dev, segmentID, startMs)
+}
+
+// startCloud 云端片段回放（zws_cloud_record + ZCS VOD 源）。
+func (s *Service) startCloud(ctx context.Context, ch *channel.Channel, dev *device.Device, segmentID, startMs int64) (*PlaybackResult, error) {
 	rec, err := s.plans.GetCloudRecord(segmentID)
 	if err != nil {
 		return nil, err
 	}
-	if rec == nil || rec.ChannelID != channelID {
+	if rec == nil || rec.ChannelID != ch.ID {
 		return nil, errors.New("录像片段不存在")
 	}
 	return s.playbackForRecord(ctx, rec, startMs)
@@ -557,10 +660,27 @@ func (s *Service) playbackForRecord(ctx context.Context, rec *domainrecord.Cloud
 	return &PlaybackResult{URL: url, StartMs: rec.StartMs + offset, DurationMs: remain}, nil
 }
 
-// StopPlayback 关闭某片段回放打开的回放 VOD 源（释放 ZCS 侧资源）。
+// StopPlayback 关闭某片段回放打开的回放源（释放 ZCS 侧资源）。
+// 按设备存储来源分发；channelID<=0（旧客户端不带通道）时退回云端按片段关闭。
+func (s *Service) StopPlayback(ctx context.Context, channelID, segmentID int64) error {
+	if channelID <= 0 {
+		return s.stopCloud(ctx, nil, nil, segmentID)
+	}
+	ch, dev, err := s.loadChannelDevice(channelID)
+	if err != nil {
+		return err
+	}
+	return s.providerFor(dev).Stop(ctx, ch, dev, segmentID)
+}
+
+// stopCloud 关闭 ZCS 回放 VOD 源。
 // segmentID>0 时只关闭该片段对应的源（切段时不会误关新源）；segmentID<=0 时
 // 关闭该通道当前任意进行中的回放源（兼容旧客户端不带 segmentId 的 stop）。
-func (s *Service) StopPlayback(ctx context.Context, channelID, segmentID int64) error {
+func (s *Service) stopCloud(ctx context.Context, ch *channel.Channel, _ *device.Device, segmentID int64) error {
+	var channelID int64
+	if ch != nil {
+		channelID = ch.ID
+	}
 	s.playMu.Lock()
 	var sess playbackSession
 	ok := false
