@@ -30,6 +30,7 @@ type Node struct {
 	Type        string
 	Name        string
 	Kind        string
+	DeviceType  string
 	Online      bool
 	HasChildren bool
 	DeviceCount int64
@@ -229,6 +230,7 @@ func (s *Service) deviceNode(d *domcatalog.MountedDevice) *Node {
 		Type:        TypeDevice,
 		Name:        d.Name,
 		Kind:        d.Protocol,
+		DeviceType:  d.DeviceType,
 		Online:      d.Online,
 		HasChildren: d.ChannelCount > 0,
 		DeviceID:    d.ID,

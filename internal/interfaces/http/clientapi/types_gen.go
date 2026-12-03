@@ -31,7 +31,8 @@ type TreeNode struct {
 	ID           string   `json:"id"`
 	Type         string   `json:"type"`
 	Name         string   `json:"name"`
-	Kind         string   `json:"kind"` // region/group 为空；device=协议(gb28181|onvif)；channel=通道类型(video_sensor 等)
+	Kind         string   `json:"kind"`       // region/group 为空；device=协议(gb28181|onvif)；channel=通道类型(video_sensor 等)
+	DeviceType   string   `json:"deviceType"` // device 节点：设备类型字典值(bullet/dome/ptz/remote_ptz/remote_dome/multi_panorama/multi_split/nvr/other)，其余类型为空
 	Online       bool     `json:"online"`
 	HasChildren  bool     `json:"hasChildren"`
 	DeviceCount  int64    `json:"deviceCount"`

@@ -48,6 +48,7 @@ func (h *ClientHandler) CatalogChildren(c *gin.Context) {
 			Type:         n.Type,
 			Name:         n.Name,
 			Kind:         n.Kind,
+			DeviceType:   n.DeviceType,
 			Online:       n.Online,
 			HasChildren:  n.HasChildren,
 			DeviceCount:  n.DeviceCount,
