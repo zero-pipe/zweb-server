@@ -254,7 +254,9 @@ INSERT INTO `zws_protocol_operation` (`protocol`, `operation`, `label`, `enabled
 ('onvif',   'play',    '预览',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('onvif',   'event',   '事件订阅', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
 ('onvif',   'ptz',     '云台',    1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
-('onvif',   'preset',  '预置位',  1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
+('onvif',   'preset',  '预置位',  1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('onvif',   'record',  '设备录像检索', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')),
+('onvif',   'playback','设备录像回放', 1, DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'));
 
 -- ===========================================================================
 -- C. 目录与归属 —— 行政区划 / 业务分组 / 目录挂载 / 区划编码映射

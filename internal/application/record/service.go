@@ -44,7 +44,7 @@ type DevicePlayback interface {
 }
 
 // SegmentProvider 一种存储来源的录像查询/回放提供方（按设备 storage_kind 分发）。
-// cloud=平台云端录像（ZCS，已实现）；device=设备本地存储（NVR，Phase 1 实现）。
+// cloud=平台云端录像（ZCS）；device=设备本地存储（NVR：GB28181 / ONVIF Profile G 已实现，SDK 插件 P2）。
 // 客户端不感知来源：只按通道+时间/片段标识请求，由 record.Service 反查设备来源后分发。
 type SegmentProvider interface {
 	Source() string
@@ -93,13 +93,10 @@ func (p deviceProvider) List(ctx context.Context, ch *channel.Channel, dev *devi
 	}
 	out := make([]CloudSegment, 0, len(segs))
 	for _, s := range segs {
-		// 设备片段不落平台库：以 -EndMs 作不透明标识（客户端原样回传，起播时解码）。
-		id := -s.EndMs
-		if id == 0 {
-			id = -(s.StartMs + 1)
-		}
+		// 设备片段不落平台库：以片段结束时间（epoch 毫秒，正数）作不透明标识，
+		// 客户端原样回传、起播时反解结束时间。按通道已先分发存储来源，不会与云端自增 id 混淆。
 		out = append(out, CloudSegment{
-			ID: id, StartMs: s.StartMs, EndMs: s.EndMs,
+			ID: s.EndMs, StartMs: s.StartMs, EndMs: s.EndMs,
 			DurationMs: s.DurationMs, SizeBytes: s.SizeBytes,
 		})
 	}
@@ -110,7 +107,7 @@ func (p deviceProvider) Start(ctx context.Context, ch *channel.Channel, dev *dev
 	if p.pb == nil {
 		return nil, ErrDeviceStoragePlayback
 	}
-	endMs := -segmentID
+	endMs := segmentID
 	if endMs <= startMs {
 		return nil, errors.New("录像片段标识无效")
 	}
@@ -635,7 +632,7 @@ type PlaybackResult struct {
 
 // Playback 按录像片段 + 绝对起播时间生成回放地址（客户端 API 用，校验通道归属）。
 // startMs 允许落在片段内任意位置；越界自动收敛到片段边界。
-// 按设备存储来源分发：云端（ZCS）或设备本地（NVR，预留）。客户端只回传不透明的 segmentId。
+// 按设备存储来源分发：云端（ZCS）或设备本地（NVR；GB28181 / ONVIF 已实现）。客户端只回传不透明的 segmentId。
 func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs int64) (*PlaybackResult, error) {
 	ch, dev, err := s.loadChannelDevice(channelID)
 	if err != nil {

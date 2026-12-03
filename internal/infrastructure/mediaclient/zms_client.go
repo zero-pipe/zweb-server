@@ -95,6 +95,28 @@ func (c *ZMSClient) CloseStream(ctx context.Context, ip string, httpPort int, se
 // AddStreamProxy 让 ZMS 以 RTSP 拉流方式代理一路源流（ONVIF 预览用），返回代理 key（删除时用）。
 // ZMS 接口：GET /index/api/proxy/add；rtp_type=0 表示 TCP 拉流；auto_close=1 无人观看自动关流。
 func (c *ZMSClient) AddStreamProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string) (string, error) {
+	return c.addProxy(ctx, ip, httpPort, secret, app, stream, sourceURL, nil)
+}
+
+// AddReplayProxy 让 ZMS 代理设备侧回放 RTSP（ONVIF Replay），并按 ONVIF 规范携带起播区间。
+//
+// 附加参数（媒体节点扩展）：
+//   - replay=1：RTSP SETUP/PLAY 需带 Require: onvif-replay；
+//   - range_from/range_to：UTC 绝对时间（Range: clock=<from>-<to>，仅 PLAY 用 from）；
+//   - rate_control=no：不使用设备端速率控制。
+//
+// 当前 ZMS 版本会忽略这些附加参数（按直播流从录像起点拉起）；参数是对媒体节点的
+// 向前兼容契约，ZMS 支持后无需再改本端。
+func (c *ZMSClient) AddReplayProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string, fromMs, toMs int64) (string, error) {
+	extra := url.Values{}
+	extra.Set("replay", "1")
+	extra.Set("range_from", utcClock(fromMs))
+	extra.Set("range_to", utcClock(toMs))
+	extra.Set("rate_control", "no")
+	return c.addProxy(ctx, ip, httpPort, secret, app, stream, sourceURL, extra)
+}
+
+func (c *ZMSClient) addProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string, extra url.Values) (string, error) {
 	q := url.Values{}
 	q.Set("vhost", "__defaultVhost__")
 	q.Set("app", app)
@@ -106,6 +128,11 @@ func (c *ZMSClient) AddStreamProxy(ctx context.Context, ip string, httpPort int,
 	q.Set("enable_audio", "1")
 	q.Set("add_mute_audio", "0")
 	q.Set("auto_close", "1")
+	for k, vs := range extra {
+		for _, v := range vs {
+			q.Set(k, v)
+		}
+	}
 	r, err := c.call(ctx, ip, httpPort, secret, "proxy/add", q)
 	if err != nil {
 		return "", err
@@ -117,6 +144,11 @@ func (c *ZMSClient) AddStreamProxy(ctx context.Context, ip string, httpPort int,
 		_ = json.Unmarshal(r.Data, &data)
 	}
 	return data.Key, nil
+}
+
+// utcClock epoch 毫秒 → ONVIF Range clock 使用的 UTC 时间（20251203T101500.000Z）。
+func utcClock(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format("20060102T150405.000Z")
 }
 
 // DelStreamProxy 按代理 key 删除 RTSP 拉流代理。

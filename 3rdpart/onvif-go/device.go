@@ -119,6 +119,17 @@ func (c *Client) GetCapabilities(ctx context.Context) (*Capabilities, error) {
 			PTZ *struct {
 				XAddr string `xml:"XAddr"`
 			} `xml:"PTZ"`
+			Extension *struct {
+				Search *struct {
+					XAddr          string `xml:"XAddr"`
+					MetadataSearch bool   `xml:"MetadataSearch"`
+					NLSearch       bool   `xml:"NLSearch"`
+					ImageSearch    bool   `xml:"ImageSearch"`
+				} `xml:"Search"`
+				Replay *struct {
+					XAddr string `xml:"XAddr"`
+				} `xml:"Replay"`
+			} `xml:"Extension"`
 		} `xml:"Capabilities"`
 	}
 
@@ -226,6 +237,23 @@ func (c *Client) GetCapabilities(ctx context.Context) (*Capabilities, error) {
 	if resp.Capabilities.PTZ != nil {
 		capabilities.PTZ = &PTZCapabilities{
 			XAddr: resp.Capabilities.PTZ.XAddr,
+		}
+	}
+
+	// Map recording search / replay capabilities (Profile G, reported under Extension).
+	if resp.Capabilities.Extension != nil {
+		if resp.Capabilities.Extension.Search != nil {
+			capabilities.Search = &SearchCapabilities{
+				XAddr:          resp.Capabilities.Extension.Search.XAddr,
+				MetadataSearch: resp.Capabilities.Extension.Search.MetadataSearch,
+				NLSearch:       resp.Capabilities.Extension.Search.NLSearch,
+				ImageSearch:    resp.Capabilities.Extension.Search.ImageSearch,
+			}
+		}
+		if resp.Capabilities.Extension.Replay != nil {
+			capabilities.Replay = &ReplayCapabilities{
+				XAddr: resp.Capabilities.Extension.Replay.XAddr,
+			}
 		}
 	}
 

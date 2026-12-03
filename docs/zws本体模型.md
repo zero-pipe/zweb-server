@@ -113,7 +113,7 @@
 
 #### 2.3 B 切片：能力体系（第 1 批）
 
-- **`zws_protocol_operation`**（静态）：`(protocol, operation)` 主键，声明协议实现了哪些操作。种子本期为 `play/event/ptz/preset`（gb28181、onvif）+ **gb28181 `record/playback`（设备侧录像检索/回放，P1a 已实现）**。**云台与预置位供客户端播放器使用，web 播放器不接入**。设备侧录像回放由 `domain/port.PlaybackDriver` 提供（GB 已实现；ONVIF Profile G 为 P1b）；云端录像回放（ZCS）已实现且不走该矩阵。
+- **`zws_protocol_operation`**（静态）：`(protocol, operation)` 主键，声明协议实现了哪些操作。种子本期为 `play/event/ptz/preset`（gb28181、onvif）+ **`record/playback`（设备侧录像检索/回放：gb28181 P1a、onvif Profile G P1b 均已实现）**。**云台与预置位供客户端播放器使用，web 播放器不接入**。设备侧录像回放由 `domain/port.PlaybackDriver` 提供（GB / ONVIF 已实现）；云端录像回放（ZCS）已实现且不走该矩阵。
 - **`zws_capability`**（三态）：`(channel_id, operation)` 唯一，`supported ∩ configured ∩ available` 才可用；驱动探测写入，业务只读。
 
 #### 2.4 G 切片：国标 SIP 配置
@@ -565,7 +565,7 @@ erDiagram
 ## 2. 设备接入实施计划
 
 > 范围：设备管理 → 设备接入。本期只做 **gb28181** 与 **onvif** 两种协议。
-> 协议能力：**登录认证 / 事件订阅 / 心跳 / 预览 / 云台（控制 + 预置位）/ 设备侧录像（GB28181，P1a）**。**不做** 国标级联；ONVIF 设备侧录像（Profile G）为 P1b。
+> 协议能力：**登录认证 / 事件订阅 / 心跳 / 预览 / 云台（控制 + 预置位）/ 设备侧录像（GB28181 P1a、ONVIF Profile G P1b）**。**不做** 国标级联；SDK 插件回放（P2）待重新设计。
 > **云台与预置位供客户端播放器使用**；**web 播放器不接入云台**（协议层仍实现并对外提供接口）。
 > 预览依赖**外部媒体服务器**（ZMS，已具备实例），平台只做客户端，不实现流媒体。
 
@@ -591,7 +591,7 @@ erDiagram
 
 **已有可复用的地基**
 - 协议驱动抽象：`channeldrv.Driver`（play/stop/ptz/预置位/capabilities）+ `EventDriver/EventSink` + `Registry`（协议→驱动）。新增协议先实现该接口，业务层不感知实现。
-- 存储来源回放抽象：`record.SegmentProvider`（cloud / device 两种来源，按 `zws_device.storage_kind` 分发）+ 协议 SPI `domain/port.PlaybackDriver`（设备本地录像查询/回放）+ `application/playback` 按协议注册驱动并管理回放会话（GB28181 已实现；ONVIF Profile G / SDK 插件为后续扩展）。客户端契约不变，后端可独立扩展来源。
+- 存储来源回放抽象：`record.SegmentProvider`（cloud / device 两种来源，按 `zws_device.storage_kind` 分发）+ 协议 SPI `domain/port.PlaybackDriver`（设备本地录像查询/回放）+ `application/playback` 按协议注册驱动并管理回放会话（GB28181 P1a、ONVIF Profile G P1b 已实现；SDK 插件为 P2 后续扩展）。客户端契约不变，后端可独立扩展来源。ONVIF 回放媒体面经 ZMS 拉流代理（`proxy/add` 附加 `replay=1&range_from=<UTC yyyyMMddTHHmmss.SSSZ>&range_to=<同格式>&rate_control=no`，媒体节点按 ONVIF Replay 规范带 `Require: onvif-replay` + clock Range 起播；该扩展参数待 ZMS 侧支持，未支持前忽略附加参数、从录像起点拉流）。
 - 接入侧扩展接口：`access.Sender`（SIP 发送）、`access.ONVIF`（同步/订阅）、`preview.ONVIFStreamer`（取流地址），均由 `cmd/server` 适配注入，可替换为其它协议适配器。
 - 编码与目录：`domain/gbcode`（20 位国标码解析/生成/取号）+ `catalog.BuildCatalog()`（region/group/channel → 国标目录树视图），级联目录推送直接复用。
 - 级联协议库：`3rdpart/gb28181-go` 自带 `cascade.Client`（向上级平台 REGISTER/Digest/Keepalive/Unregister、`SendCatalogNotify`）与 `manscdp` 目录/查询报文构建。
@@ -613,12 +613,12 @@ erDiagram
 - **事实源**：`api/openapi.json`（只覆盖客户端需要的面，与管理后台 API 隔离）；`api/examples/*.json` 为 golden；生成器 `api/gen/gen.mjs`（Node，无依赖）。
 - **生成物**（入库、禁止手改）：服务端 `internal/interfaces/http/clientapi/types_gen.go`；客户端 `zplayer-base/src/platform/api/zws_models.h`、`zws_endpoints.h`。改动流程：改 `openapi.json` → `make api` → 同步 examples → `make api-check`（进入 `verify-local`，漂移即失败）。
 - **命名空间**：`/api/v1/client/*`（登录/登出仍用 `/api/v1/auth/*`）。鉴权统一 `Authorization: Bearer <token>`；登录 `POST /auth/login` 明文密码（bcrypt，生产必须 HTTPS）。
-- **接口面**：统一目录懒加载 `GET /client/catalog/children`（region/group/device/channel，节点 id 带 `r:/g:/d:/c:` 前缀，通道带 `capabilities`）；目录概览 `GET /client/catalog/summary?scope=region|group`（客户端根节点徽标用：按 scope 统计去重后的通道总数 / 在线通道数，在线口径与树节点一致 = 通道在线且所属设备在线，不统计设备数）；直播 `POST /client/channels/{id}/live/start|heartbeat|stop`（`StreamResult.urls` map）；云台 `POST .../ptz`；预置位 `GET/POST .../presets`、`POST .../presets/{pid}/goto`、`DELETE .../presets/{pid}`；录像回放 `GET .../playback/segments`、`POST .../playback/start|stop`（服务端生成回放地址；云端封装 ZCS 细节，GB28181 设备本地回放已实现，ONVIF Profile G 为 P1b；来源对客户端透明）。
+- **接口面**：统一目录懒加载 `GET /client/catalog/children`（region/group/device/channel，节点 id 带 `r:/g:/d:/c:` 前缀，通道带 `capabilities`）；目录概览 `GET /client/catalog/summary?scope=region|group`（客户端根节点徽标用：按 scope 统计去重后的通道总数 / 在线通道数，在线口径与树节点一致 = 通道在线且所属设备在线，不统计设备数）；直播 `POST /client/channels/{id}/live/start|heartbeat|stop`（`StreamResult.urls` map）；云台 `POST .../ptz`；预置位 `GET/POST .../presets`、`POST .../presets/{pid}/goto`、`DELETE .../presets/{pid}`；录像回放 `GET .../playback/segments`、`POST .../playback/start|stop`（服务端生成回放地址；云端封装 ZCS 细节，GB28181 / ONVIF Profile G 设备本地回放均已实现；来源对客户端透明）。
 - **交互铁律**：**双击/选择通道起播只出画面，不调用任何云台/预置位接口**；云台与预置位只在用户显式打开云台面板或点击按钮时按需拉取，失败静默降级（面板置灰/轻提示），不得打断播放。通道是否支持云台以 `capabilities` 是否含 `ptz` 为准（GB 取 `channel_ext.ptz_type>0`，ONVIF 取 profile 的 PTZ 配置）。
 - **协议分发**：`application/control` 按 `binding.protocol` 分发——GB 复用 `access.Service` 的 SIP 控制方法，ONVIF 经 `onvif.Service`（本轮补齐 `Client`/`onvifdrv` 的 PTZ/预置位透传）。尚未把 PTZ 收进 `channeldrv.Driver`（留待插件化收敛时一并做）。
 - **存储来源与回放路由（客户端不感知存储类型）**：客户端回放只认**通道 + 时间**（`GET .../playback/segments?start=&end=`）与**不透明片段标识**（`POST .../playback/start {segmentId,startMs}`），从不传存储类型。服务端以通道所属设备的 `zws_device.storage_kind` 反查链路：
   - `cloud` → 平台云端录像（ZCS + `zws_cloud_record`，已实现）；
-  - `device` → 设备本地存储（NVR 硬盘等），回放走设备接入协议：**GB28181 已实现**（RecordInfo 检索 + Playback INVITE，媒体经 ZMS 出 `*_playback` 流）；ONVIF Profile G 为 P1b 预留（实现前返回“暂不支持设备录像回放”）；SDK 插件实现同一 `domain/port.PlaybackDriver`。设备片段不落平台库，`segmentId` 以负数编码片段结束时间（客户端不解析、原样回传）。
+  - `device` → 设备本地存储（NVR 硬盘等），回放走设备接入协议：**GB28181 已实现**（RecordInfo 检索 + Playback INVITE，媒体经 ZMS 出 `*_playback` 流）；**ONVIF Profile G 已实现**（Recording Search `FindRecordings/GetRecordingSearchResults` 检索录像条目 + `GetReplayUri` 取设备回放 RTSP，媒体经 ZMS 拉流代理出 `*_playback` 流）；SDK 插件（P2）实现同一 `domain/port.PlaybackDriver`。设备片段不落平台库，`segmentId` 以片段结束时间（epoch 毫秒，正数）作不透明标识（客户端不解析、原样回传；通道已先行分发存储来源，不会与云端自增 id 混淆）。ONVIF 按时间起播依赖媒体节点在 RTSP PLAY 携带 `Require: onvif-replay` + `Range: clock=<UTC>`（本端已把 `replay=1&range_from/range_to` 传给 ZMS；ZMS 支持前从录像起点起播）。
   - 设备加入云端录制后 `storage_kind` 切为 `cloud`，**同一通道任一时刻只走一种来源**，客户端时间轴与片段语义不变；`segmentId` 由服务端生成/校验，客户端原样回传即可（无契约结构变更）。
 
 **国标级联（上级/下级平台）实施建议**
@@ -1097,7 +1097,7 @@ AI 不擅长凭空猜业务语义，但擅长**按规则填表**。约定：
 - 保留天数说明：由 ZCS 存储节点全局配置决定，本页不单独设置。
 - 数据源：`GET /api/v1/cloud-records?channelId=&start=&end=`（查 `zws_cloud_record`，按 `channel_id+start_ms` 索引）；片段由 ZCS `on_record_object` 封口回调登记（`POST /index/hook/on_record_object`，`format=1`、`locator="slot:<id>"`），看护器另以 `record/query` 周期对账补录漏收片段。
 - 空态：`请选择设备与通道`、`该日暂无录像`。
-- **存储来源**：本页固定查平台云端录像（`zws_cloud_record`），不按设备存储来源分发；设备 `storage_kind=device` 时本页显示“该日暂无录像”（设备侧录像仅经客户端 API 查询/回放，GB28181 已支持，ONVIF 为 P1b）。
+- **存储来源**：本页固定查平台云端录像（`zws_cloud_record`），不按设备存储来源分发；设备 `storage_kind=device` 时本页显示“该日暂无录像”（设备侧录像仅经客户端 API 查询/回放，GB28181 / ONVIF Profile G 均已支持）。
 
 #### /region 行政区划 与 /group 业务分组（C 切片，实现）
 

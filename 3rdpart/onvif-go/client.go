@@ -43,6 +43,8 @@ type Client struct {
 	ptzEndpoint     string
 	imagingEndpoint string
 	eventEndpoint   string
+	searchEndpoint  string
+	replayEndpoint  string
 }
 
 // ClientOption is a functional option for configuring the Client.
@@ -216,6 +218,12 @@ func (c *Client) Initialize(ctx context.Context) error {
 	}
 	if capabilities.Events != nil && capabilities.Events.XAddr != "" {
 		c.eventEndpoint = c.fixLocalhostURL(capabilities.Events.XAddr)
+	}
+	if capabilities.Search != nil && capabilities.Search.XAddr != "" {
+		c.searchEndpoint = c.fixLocalhostURL(capabilities.Search.XAddr)
+	}
+	if capabilities.Replay != nil && capabilities.Replay.XAddr != "" {
+		c.replayEndpoint = c.fixLocalhostURL(capabilities.Replay.XAddr)
 	}
 
 	return nil

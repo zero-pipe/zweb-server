@@ -1,9 +1,10 @@
 // Package playback 设备侧（NVR 本地存储等）录像查询与回放编排。
 //
 // 设计：业务层（record.deviceProvider）只依赖领域定义的 port.PlaybackDriver；
-// 本包按接入协议注册驱动（GB28181 已实现；ONVIF Profile G / SDK 插件为后续扩展），
+// 本包按接入协议注册驱动（GB28181 / ONVIF Profile G 已实现；SDK 插件为 P2 扩展），
 // 并统一管理回放会话（起播/停止/媒体状态 121 自动回收）。
-// 媒体面统一走 ZMS：GB 采用 OpenRTP + SIP INVITE，流名 <设备内码>_<通道内码>_playback。
+// 媒体面统一走 ZMS：GB 采用 OpenRTP + SIP INVITE，ONVIF 采用 RTSP 拉流代理，
+// 流名统一 <设备内码>_<通道内码>_playback。
 package playback
 
 import (
@@ -38,6 +39,14 @@ type MediaClient interface {
 	OpenRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string, tcpMode int) (int, error)
 	CloseRTP(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
 	CloseStream(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
+	// AddReplayProxy 让媒体节点以 RTSP 拉流方式代理设备侧回放源（ONVIF Replay）。
+	// fromMs/toMs 为期望起播/结束的绝对时间（epoch 毫秒），媒体节点据此在
+	// RTSP SETUP/PLAY 里按 ONVIF Replay 规范定位（replay=1&range_from/range_to）。
+	AddReplayProxy(ctx context.Context, ip string, httpPort int, secret, app, stream, sourceURL string, fromMs, toMs int64) (string, error)
+	// DelStreamProxy 按代理 key 删除拉流代理。
+	DelStreamProxy(ctx context.Context, ip string, httpPort int, secret, key string) error
+	// StreamStats 返回 app 下各流运行态（判断代理是否已出流）。
+	StreamStats(ctx context.Context, ip string, httpPort int, secret, app string) (map[string]domainmedia.StreamStat, error)
 }
 
 // GBPlaybacker GB28181 SIP 回放能力（gbsip.Manager 实现）。
@@ -49,11 +58,18 @@ type GBPlaybacker interface {
 	CloseInvite(stream string) error
 }
 
+// ONVIFPlaybacker ONVIF Profile G 回放能力（application/onvif.Service 实现）。
+type ONVIFPlaybacker interface {
+	SearchRecordings(ctx context.Context, deviceID int64, sourceToken string, fromMs, toMs int64) ([]port.DeviceRecording, error)
+	ReplayURI(ctx context.Context, deviceID int64, recordingToken string) (string, error)
+}
+
 // Service 设备侧回放服务。
 type Service struct {
 	media domainmedia.Repository
 	zms   MediaClient
 	gb    GBPlaybacker
+	onvif ONVIFPlaybacker
 
 	recordTimeout time.Duration
 	seq           atomic.Int64
@@ -70,6 +86,7 @@ type session struct {
 	channelID int64
 	protocol  string
 	stream    string
+	proxyKey  string // ONVIF：ZMS 拉流代理 key（停止时精确删除）
 	node      domainmedia.MediaServer
 }
 
@@ -89,6 +106,15 @@ func (s *Service) SetGBPlaybacker(gb GBPlaybacker) {
 	}
 	s.drivers[device.ProtocolGB28181] = gbDriver{s: s, gb: gb}
 	s.gb = gb
+}
+
+// SetONVIFPlaybacker 注入 ONVIF Profile G 回放能力（不注入则 ONVIF 设备回放返回不支持）。
+func (s *Service) SetONVIFPlaybacker(pb ONVIFPlaybacker) {
+	if pb == nil {
+		return
+	}
+	s.drivers[device.ProtocolONVIF] = onvifDriver{s: s, pb: pb}
+	s.onvif = pb
 }
 
 // ListRecords 设备侧录像检索（record.deviceProvider 调用）。
@@ -140,19 +166,30 @@ func (s *Service) HandleMediaStatus(deviceID, _ string, notifyType string) {
 	}
 }
 
-// closeSession 释放一路回放：BYE + 关 RTP + 关流（各步尽力而为）。
+// closeSession 释放一路回放（各步尽力而为）。
 func (s *Service) closeSession(ctx context.Context, sess *session) {
-	if sess == nil || sess.protocol != device.ProtocolGB28181 {
+	if sess == nil {
 		return
 	}
-	if gb := s.gb; gb != nil {
-		_ = gb.CloseInvite(sess.stream)
+	switch sess.protocol {
+	case device.ProtocolGB28181:
+		if gb := s.gb; gb != nil {
+			_ = gb.CloseInvite(sess.stream)
+		}
+		if s.zms == nil {
+			return
+		}
+		_ = s.zms.CloseRTP(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp, sess.stream)
+		_ = s.zms.CloseStream(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp, sess.stream)
+	case device.ProtocolONVIF:
+		if s.zms == nil {
+			return
+		}
+		if sess.proxyKey != "" {
+			_ = s.zms.DelStreamProxy(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, sess.proxyKey)
+		}
+		_ = s.zms.CloseStream(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp, sess.stream)
 	}
-	if s.zms == nil {
-		return
-	}
-	_ = s.zms.CloseRTP(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp, sess.stream)
-	_ = s.zms.CloseStream(ctx, sess.node.IP, sess.node.HTTPPort, sess.node.Secret, liveApp, sess.stream)
 }
 
 func (s *Service) driver(b *device.Binding) (port.PlaybackDriver, error) {

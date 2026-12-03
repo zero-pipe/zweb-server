@@ -28,6 +28,16 @@ type RecordedSegment struct {
 	SizeBytes  int64
 }
 
+// DeviceRecording 设备侧一条录像（协议无关）。
+// ONVIF Profile G 只提供“录像条目（RecordingToken）+ 该条目可用时间范围”，
+// 不像 GB 返回离散文件片段；应用层再按查询窗口裁剪成 RecordedSegment。
+type DeviceRecording struct {
+	Token    string // 录像标识（ONVIF RecordingToken；回放取 URI 用）
+	SourceID string // 录像源标识（通道匹配用，通常等于视频源 token）
+	StartMs  int64  // 录像可用起始时间（epoch 毫秒）
+	EndMs    int64  // 录像可用结束时间（epoch 毫秒）
+}
+
 // PlaybackRequest 起播请求：从片段内 StartMs 起播到 EndMs（epoch 毫秒）。
 type PlaybackRequest struct {
 	StartMs int64

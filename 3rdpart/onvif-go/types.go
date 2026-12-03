@@ -19,6 +19,8 @@ type Capabilities struct {
 	Imaging   *ImagingCapabilities
 	Media     *MediaCapabilities
 	PTZ       *PTZCapabilities
+	Search    *SearchCapabilities
+	Replay    *ReplayCapabilities
 	Extension *CapabilitiesExtension
 }
 
@@ -59,6 +61,19 @@ type MediaCapabilities struct {
 
 // PTZCapabilities represents PTZ service capabilities.
 type PTZCapabilities struct {
+	XAddr string
+}
+
+// SearchCapabilities represents RecordingSearch service capabilities (Profile G).
+type SearchCapabilities struct {
+	XAddr          string
+	MetadataSearch bool
+	NLSearch       bool
+	ImageSearch    bool
+}
+
+// ReplayCapabilities represents Replay service capabilities (Profile G).
+type ReplayCapabilities struct {
 	XAddr string
 }
 

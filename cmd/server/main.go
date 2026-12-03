@@ -173,6 +173,7 @@ func main() {
 
 	// 设备侧（NVR 本地存储）录像查询/回放：按接入协议分发（GB28181 已接，ONVIF/插件为后续扩展）。
 	playbackSvc := playbackapp.NewService(mediaRepo, mediaClient)
+	playbackSvc.SetONVIFPlaybacker(onvifSvc) // ONVIF Profile G：设备侧录像检索/回放（经 ZMS 拉流代理）
 	if sipMgr != nil {
 		playbackSvc.SetGBPlaybacker(sipMgr)
 		sipMgr.SetMediaStatusHandler(playbackSvc.HandleMediaStatus) // 回放结束（121）自动回收

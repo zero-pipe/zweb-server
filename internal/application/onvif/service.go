@@ -19,17 +19,18 @@ import (
 	"zweb-server/internal/domain/channel"
 	"zweb-server/internal/domain/device"
 	"zweb-server/internal/domain/event"
+	"zweb-server/internal/domain/port"
 )
 
 const timeLayout = "2006-01-02 15:04:05"
 
 // 周期参数（可在测试中替换）。
 const (
-	heartbeatInterval = 30 * time.Second // 心跳探活周期
-	probeRetry        = 15 * time.Second // 连接失败后的重试间隔
-	pullInterval      = 5 * time.Second  // PullMessages 拉取周期
-	pullTimeout       = 5 * time.Second  // PullMessages 单次超时
-	pullLimit         = 32               // 单次最多拉取条数
+	heartbeatInterval = 30 * time.Second  // 心跳探活周期
+	probeRetry        = 15 * time.Second  // 连接失败后的重试间隔
+	pullInterval      = 5 * time.Second   // PullMessages 拉取周期
+	pullTimeout       = 5 * time.Second   // PullMessages 单次超时
+	pullLimit         = 32                // 单次最多拉取条数
 	subTermination    = 120 * time.Second // PullPoint 有效期
 	subRenewEvery     = 60 * time.Second  // 续订间隔
 	scanInterval      = 15 * time.Second  // 扫描启用设备的周期
@@ -106,6 +107,12 @@ type Client interface {
 	RenewSubscription(ctx context.Context, ref string, termination time.Duration) (expire time.Time, err error)
 	// Unsubscribe 取消订阅。
 	Unsubscribe(ctx context.Context, ref string) error
+
+	// SearchRecordings 检索设备侧录像（Profile G Recording Search）。
+	// sourceToken 为空表示检索全部；返回归一化录像条目（时间已解析为 epoch 毫秒）。
+	SearchRecordings(ctx context.Context, sourceToken string, fromMs, toMs int64) ([]port.DeviceRecording, error)
+	// ReplayURI 取某录像的回放 RTSP 地址（Profile G Replay）。
+	ReplayURI(ctx context.Context, recordingToken string) (string, error)
 }
 
 // Factory 按接入地址与凭据创建会话（初始化服务端点）。
@@ -191,16 +198,77 @@ func (s *Service) StreamURI(ctx context.Context, deviceID int64, profileToken st
 	if err != nil {
 		return "", err
 	}
+	return withCredentials(b, uri), nil
+}
+
+// SearchRecordings 检索设备侧录像（Profile G），返回与查询窗口相交的录像条目。
+// sourceToken 为通道视频源 token；为空则检索全部后由调用方按通道匹配。
+func (s *Service) SearchRecordings(ctx context.Context, deviceID int64, sourceToken string, fromMs, toMs int64) ([]port.DeviceRecording, error) {
+	if fromMs <= 0 || toMs <= fromMs {
+		return nil, errors.New("查询时间段无效")
+	}
+	_, b, err := s.resolve(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	client, err := s.open(ctx, b)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConnect, err)
+	}
+	recs, err := client.SearchRecordings(ctx, sourceToken, fromMs, toMs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]port.DeviceRecording, 0, len(recs))
+	for _, r := range recs {
+		start, end := r.StartMs, r.EndMs
+		if start < fromMs {
+			start = fromMs
+		}
+		if end > toMs {
+			end = toMs
+		}
+		if end <= start {
+			continue
+		}
+		r.StartMs, r.EndMs = start, end
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// ReplayURI 取某录像的回放 RTSP 地址（设备要求鉴权时嵌入接入凭据，仅供媒体节点内部拉流）。
+func (s *Service) ReplayURI(ctx context.Context, deviceID int64, recordingToken string) (string, error) {
+	if strings.TrimSpace(recordingToken) == "" {
+		return "", errors.New("缺少录像标识")
+	}
+	_, b, err := s.resolve(deviceID)
+	if err != nil {
+		return "", err
+	}
+	client, err := s.open(ctx, b)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrConnect, err)
+	}
+	uri, err := client.ReplayURI(ctx, recordingToken)
+	if err != nil {
+		return "", err
+	}
+	return withCredentials(b, uri), nil
+}
+
+// withCredentials 把绑定里的账号密码嵌入 RTSP 地址（设备不支持匿名访问时）。
+func withCredentials(b *device.Binding, uri string) string {
 	user, pass := bindingCredentials(b)
 	if user == "" {
-		return uri, nil
+		return uri
 	}
 	u, err := url.Parse(uri)
 	if err != nil {
-		return uri, nil
+		return uri
 	}
 	u.User = url.UserPassword(user, pass)
-	return u.String(), nil
+	return u.String()
 }
 
 // withPTZClient 打开设备会话并执行 PTZ/预置位操作（统一错误包装）。
