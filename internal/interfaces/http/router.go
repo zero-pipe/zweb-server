@@ -62,6 +62,7 @@ func NewRouter(
 			client := api.Group("/client")
 			{
 				client.GET("/catalog/children", clientHandler.CatalogChildren)
+				client.GET("/catalog/summary", clientHandler.CatalogSummary)
 				chans := client.Group("/channels/:channelId")
 				{
 					chans.POST("/live/start", clientHandler.LiveStart)
@@ -146,7 +147,6 @@ func NewRouter(
 			}
 			api.GET("/cloud-records", recordHandler.ListCloud)
 			api.DELETE("/cloud-records/:id", recordHandler.DeleteCloud)
-			api.POST("/cloud-records/:id/play", recordHandler.PlayCloud)
 
 			infra := api.Group("/infra")
 			{

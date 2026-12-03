@@ -63,6 +63,8 @@ type StorageClient interface {
 	// PlaybackStart 打开回放 VOD 源，返回 app/stream（新 ZCS 下 HTTP-FLV 出流前必须先打开）。
 	// objectID>0 时按对象定位，否则回退按槽号。
 	PlaybackStart(ctx context.Context, ip string, httpPort int, secret, channel string, slot uint32, objectID int64, startMs int64) (app, stream string, err error)
+	// PlaybackStop 关闭回放 VOD 源，释放该 app/stream 占用的源（不关闭会泄漏源）。
+	PlaybackStop(ctx context.Context, ip string, httpPort int, secret, app, stream string) error
 }
 
 // StorageSegment ZCS record/query 返回的已封口段（PS 用 slot，MP4/fMP4 用 object/locator）。
@@ -149,10 +151,22 @@ type Service struct {
 
 	mu         sync.Mutex // 串行化 enable/disable/reconcile，避免重复下发
 	backfillMu sync.Mutex // 串行化对账补录，避免多轮并发叠加
+
+	playMu       sync.Mutex                // 保护 playSessions
+	playSessions map[int64]playbackSession // 片段id(segmentId) -> 已打开的回放源（供 stop 精确关闭）
+}
+
+// playbackSession 记录某片段当前已打开的回放 VOD 源。按 segmentId 索引而非通道，
+// 使切段时“停旧段、起新段”两个并发请求互不误伤（若按通道索引，stop 可能关掉刚起的新源）。
+type playbackSession struct {
+	channelID int64
+	app       string
+	stream    string
 }
 
 func NewService(plans domainrecord.Repository, devices device.Repository, channels channel.Repository, nodes domainmedia.Repository, live LiveStreamer, store StorageClient) *Service {
-	return &Service{plans: plans, devices: devices, channels: channels, nodes: nodes, live: live, store: store}
+	return &Service{plans: plans, devices: devices, channels: channels, nodes: nodes, live: live, store: store,
+		playSessions: make(map[int64]playbackSession)}
 }
 
 // ListDevices 设备录制总览。
@@ -443,7 +457,7 @@ func (s *Service) ListCloud(ctx context.Context, channelID, fromMs, toMs int64) 
 	return &CloudRecordResult{ChannelID: channelID, ChannelKey: key, PlayBase: playBase, Segments: segs}, nil
 }
 
-// PlaybackResult 云端回放起播结果：直接可播的 HTTP-FLV 地址 + 起播点/剩余时长。
+// PlaybackResult 云端回放起播结果：RTSP 地址 + 起播点/剩余时长。
 type PlaybackResult struct {
 	URL        string `json:"url"`
 	StartMs    int64  `json:"startMs"`
@@ -463,20 +477,9 @@ func (s *Service) Playback(ctx context.Context, channelID, segmentID, startMs in
 	return s.playbackForRecord(ctx, rec, startMs)
 }
 
-// PlaybackBySegment 按片段 id 生成回放地址（网页云端录像用，无需通道 id）。
-func (s *Service) PlaybackBySegment(ctx context.Context, segmentID, startMs int64) (*PlaybackResult, error) {
-	rec, err := s.plans.GetCloudRecord(segmentID)
-	if err != nil {
-		return nil, err
-	}
-	if rec == nil {
-		return nil, errors.New("录像片段不存在")
-	}
-	return s.playbackForRecord(ctx, rec, startMs)
-}
-
-// playbackForRecord 生成可播的 HTTP-FLV 地址：先让 ZCS 打开该槽位的回放 VOD 源
-// （新 ZCS 下不先打开会 404），再用 ZCS 返回的 app/stream 拼地址。
+// playbackForRecord 生成可播的 RTSP 地址：先让 ZCS 打开该槽位的回放 VOD 源
+// （新 ZCS 下不先打开会 404），再用 ZCS 返回的 app/stream 拼 RTSP 地址。
+// 回放只走 RTSP（仅 CS 桌面客户端使用）。
 func (s *Service) playbackForRecord(ctx context.Context, rec *domainrecord.CloudRecord, startMs int64) (*PlaybackResult, error) {
 	if rec.SlotID <= 0 {
 		return nil, errors.New("该录像片段无槽位号，暂不支持回放")
@@ -529,9 +532,61 @@ func (s *Service) playbackForRecord(ctx context.Context, rec *domainrecord.Cloud
 	if err != nil {
 		return nil, fmt.Errorf("打开回放源失败: %w", err)
 	}
-	url := fmt.Sprintf("http://%s:%d/%s/%s.flv?start=%d&end=%d",
-		node.IP, node.HTTPPort, app, stream, offset, remain)
+	// 记录本次打开的回放源（按 segmentId 索引），供 PlaybackStop 精确关闭。
+	// 同时关闭该通道其它片段残留的旧源：切段时客户端 stop/start 并发，靠服务端兜底，
+	// 避免旧源泄漏或多关新源。
+	var stale []playbackSession
+	s.playMu.Lock()
+	for sid, old := range s.playSessions {
+		if old.channelID == rec.ChannelID && sid != rec.ID {
+			stale = append(stale, old)
+			delete(s.playSessions, sid)
+		}
+	}
+	s.playSessions[rec.ID] = playbackSession{channelID: rec.ChannelID, app: app, stream: stream}
+	s.playMu.Unlock()
+	for _, old := range stale {
+		_ = s.store.PlaybackStop(ctx, node.IP, node.HTTPPort, node.Secret, old.app, old.stream)
+	}
+	// 回放只走 RTSP（仅 CS 桌面客户端使用）；web 端不提供回放入口。
+	rtspPort := node.RTSPPort
+	if rtspPort <= 0 {
+		rtspPort = 8554
+	}
+	url := fmt.Sprintf("rtsp://%s:%d/%s/%s?start=%d", node.IP, rtspPort, app, stream, offset)
 	return &PlaybackResult{URL: url, StartMs: rec.StartMs + offset, DurationMs: remain}, nil
+}
+
+// StopPlayback 关闭某片段回放打开的回放 VOD 源（释放 ZCS 侧资源）。
+// segmentID>0 时只关闭该片段对应的源（切段时不会误关新源）；segmentID<=0 时
+// 关闭该通道当前任意进行中的回放源（兼容旧客户端不带 segmentId 的 stop）。
+func (s *Service) StopPlayback(ctx context.Context, channelID, segmentID int64) error {
+	s.playMu.Lock()
+	var sess playbackSession
+	ok := false
+	if segmentID > 0 {
+		if s2, exists := s.playSessions[segmentID]; exists && (channelID <= 0 || s2.channelID == channelID) {
+			sess, ok = s2, true
+			delete(s.playSessions, segmentID)
+		}
+	} else {
+		for sid, s2 := range s.playSessions {
+			if s2.channelID == channelID {
+				sess, ok = s2, true
+				delete(s.playSessions, sid)
+				break
+			}
+		}
+	}
+	s.playMu.Unlock()
+	if !ok {
+		return nil
+	}
+	node, err := s.pickStorageNode()
+	if err != nil {
+		return err
+	}
+	return s.store.PlaybackStop(ctx, node.IP, node.HTTPPort, node.Secret, sess.app, sess.stream)
 }
 
 // resolveSegmentObject 用 ZCS record/query 以“通道 + 段时间”解析该片段当前对应的对象 id。
@@ -650,7 +705,7 @@ func (s *Service) IngestRecordObject(p *RecordObjectEvent) error {
 
 // BackfillCloud 对账补录：以 ZCS record/query 为准，把漏收封口回调的已封口 PS 段补进 zws_cloud_record。
 // 只插入缺失片段（按 (channel_key, slot_id) 判重），**不覆盖** webhook 已登记的记录
-//（status/时长/大小原样保留，避免把"残片"洗成"正常"）；ZCS 不可达时跳过，不阻断看护器。
+// （status/时长/大小原样保留，避免把"残片"洗成"正常"）；ZCS 不可达时跳过，不阻断看护器。
 func (s *Service) BackfillCloud(ctx context.Context) {
 	s.backfillMu.Lock()
 	defer s.backfillMu.Unlock()

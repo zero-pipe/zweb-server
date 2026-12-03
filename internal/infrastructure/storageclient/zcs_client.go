@@ -258,3 +258,12 @@ func (c *ZCSClient) PlaybackStart(ctx context.Context, ip string, httpPort int, 
 	}
 	return data.App, data.Stream, nil
 }
+
+// PlaybackStop 关闭 ZCS 回放 VOD 源，释放该 app/stream 占用的源（不关闭会泄漏源）。
+func (c *ZCSClient) PlaybackStop(ctx context.Context, ip string, httpPort int, secret, app, stream string) error {
+	q := url.Values{}
+	q.Set("app", app)
+	q.Set("stream", stream)
+	_, err := c.call(ctx, ip, httpPort, secret, "zstorage/playback/stop", q)
+	return err
+}

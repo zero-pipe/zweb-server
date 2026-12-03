@@ -73,6 +73,14 @@
         "type": "object",
         "properties": { "list": { "type": "array", "items": { "$ref": "#/components/schemas/TreeNode" } } }
       },
+      "CatalogSummary": {
+        "type": "object",
+        "description": "目录概览：当前 scope 下去重后的通道总数与在线通道数。在线口径与树节点一致（通道在线且所属设备在线）；归属只认 zws_catalog 挂载（多挂载已去重）。",
+        "properties": {
+          "channelTotal": { "type": "integer", "format": "int64", "description": "通道总数（去重）" },
+          "channelOnline": { "type": "integer", "format": "int64", "description": "在线通道数（去重）" }
+        }
+      },
       "LiveStartRequest": {
         "type": "object",
         "properties": {
@@ -191,6 +199,16 @@
           { "name": "scope", "in": "query", "schema": { "type": "string", "enum": ["region", "group"] }, "description": "root 时选择以区划还是业务分组为顶层树；缺省 region，区划为空时自动回退分组" }
         ],
         "responses": { "200": { "description": "data=TreeNodeList", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TreeNodeList" } } } } }
+      }
+    },
+    "/api/v1/client/catalog/summary": {
+      "get": {
+        "summary": "目录概览（客户端根节点徽标：在线通道数/通道总数，按 scope）",
+        "security": [{ "bearer": [] }],
+        "parameters": [
+          { "name": "scope", "in": "query", "schema": { "type": "string", "enum": ["region", "group"] }, "description": "与 catalog/children 的 scope 一致；缺省 region，区划为空时自动回退分组" }
+        ],
+        "responses": { "200": { "description": "data=CatalogSummary", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CatalogSummary" } } } } }
       }
     },
     "/api/v1/client/channels/{channelId}/live/start": {

@@ -109,26 +109,6 @@ func (h *RecordHandler) DeleteCloud(c *gin.Context) {
 	response.OK(c, gin.H{"message": "已删除"})
 }
 
-// PlayCloud POST /api/v1/cloud-records/:id/play  打开回放源并返回可播地址（网页云端录像回放用）。
-// body 可空 {startMs}：不传则从片段起点播放。返回 {url,startMs,durationMs}。
-func (h *RecordHandler) PlayCloud(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		response.Fail(c, http.StatusBadRequest, "片段 ID 非法")
-		return
-	}
-	var req struct {
-		StartMs int64 `json:"startMs"`
-	}
-	_ = c.ShouldBindJSON(&req) // body 可空
-	res, err := h.svc.PlaybackBySegment(c.Request.Context(), id, req.StartMs)
-	if err != nil {
-		response.Fail(c, 7103, err.Error())
-		return
-	}
-	response.OK(c, res)
-}
-
 // HookRecordObject POST /index/hook/on_record_object（兼容 /index/hook/on_record_ps）
 // ZCS 录像封口回调（无鉴权）：登记云端录像片段。
 func (h *RecordHandler) HookRecordObject(c *gin.Context) {

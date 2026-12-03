@@ -64,6 +64,20 @@ func (h *ClientHandler) CatalogChildren(c *gin.Context) {
 	response.OK(c, clientapi.TreeNodeList{List: out})
 }
 
+// CatalogSummary GET /api/v1/client/catalog/summary
+// 客户端根节点徽标：当前 scope 下的通道总数 / 在线通道数（去重，不统计设备）。
+func (h *ClientHandler) CatalogSummary(c *gin.Context) {
+	sum, err := h.catalog.Summary(c.Query("scope"))
+	if err != nil {
+		response.Fail(c, 7300, err.Error())
+		return
+	}
+	response.OK(c, clientapi.CatalogSummary{
+		ChannelTotal:  sum.ChannelTotal,
+		ChannelOnline: sum.ChannelOnline,
+	})
+}
+
 // LiveStart POST /api/v1/client/channels/:channelId/live/start
 func (h *ClientHandler) LiveStart(c *gin.Context) {
 	id, ok := clientChannelID(c)
@@ -235,7 +249,21 @@ func (h *ClientHandler) PlaybackStart(c *gin.Context) {
 }
 
 // PlaybackStop POST /api/v1/client/channels/:channelId/playback/stop
+// body 可带 {segmentId}：按片段精确关闭，避免切段时 stop/start 并发误关新源；
+// 不带则关闭该通道当前进行中的回放源。
 func (h *ClientHandler) PlaybackStop(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		SegmentID int64 `json:"segmentId"`
+	}
+	_ = c.ShouldBindJSON(&req) // body 可空
+	if err := h.record.StopPlayback(c.Request.Context(), id, req.SegmentID); err != nil {
+		response.Fail(c, 7102, err.Error())
+		return
+	}
 	response.OK(c, clientapi.StopResult{Stopped: true})
 }
 

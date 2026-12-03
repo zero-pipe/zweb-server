@@ -49,6 +49,12 @@ type TreeNodeList struct {
 	List []TreeNode `json:"list"`
 }
 
+// CatalogSummary 目录概览：当前 scope 下去重后的通道总数与在线通道数。在线口径与树节点一致（通道在线且所属设备在线）；归属只认 zws_catalog 挂载（多挂载已去重）。
+type CatalogSummary struct {
+	ChannelTotal  int64 `json:"channelTotal"`  // 通道总数（去重）
+	ChannelOnline int64 `json:"channelOnline"` // 在线通道数（去重）
+}
+
 type LiveStartRequest struct {
 	Role string `json:"role"` // 码流角色，缺省主码流
 }
@@ -117,6 +123,7 @@ const (
 	PathAuthLogin                                  = "/api/v1/auth/login"
 	PathAuthLogout                                 = "/api/v1/auth/logout"
 	PathClientCatalogChildren                      = "/api/v1/client/catalog/children"
+	PathClientCatalogSummary                       = "/api/v1/client/catalog/summary"
 	PathClientChannelsChannelIdLiveStart           = "/api/v1/client/channels/:channelId/live/start"
 	PathClientChannelsChannelIdLiveHeartbeat       = "/api/v1/client/channels/:channelId/live/heartbeat"
 	PathClientChannelsChannelIdLiveStop            = "/api/v1/client/channels/:channelId/live/stop"

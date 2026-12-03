@@ -31,7 +31,7 @@
         <div class="tl-track">
           <el-tooltip v-for="seg in segs" :key="seg.id" placement="top"
                       :content="segTip(seg)">
-            <div class="tl-block" :style="blockStyle(seg)" @click="play(seg)" />
+            <div class="tl-block" :style="blockStyle(seg)" />
           </el-tooltip>
         </div>
       </div>
@@ -49,7 +49,6 @@
         </el-table-column>
         <el-table-column label="操作" width="130" fixed="right">
           <template v-slot:default="{ row }">
-            <el-button type="text" size="small" @click="play(row)">播放</el-button>
             <el-button type="text" size="small" class="btn-danger" @click="del(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -60,7 +59,7 @@
 
 <script>
 import { listDevices, listDeviceChannels } from '@/api/device'
-import { listCloudRecords, deleteCloudRecord, playCloudRecord } from '@/api/record'
+import { listCloudRecords, deleteCloudRecord } from '@/api/record'
 
 const DAY_MS = 24 * 3600 * 1000
 
@@ -156,16 +155,6 @@ export default {
       const width = Math.max(0.2, ((end - start) / DAY_MS) * 100)
       return { left: left + '%', width: width + '%' }
     },
-    play(seg) {
-      const title = `${this.channelName()} 回放 ${this.fmtClock(seg.startMs)}`
-      // 新 ZCS：直连 FLV 会 404，须先由后端开回放源再拿可播地址。
-      playCloudRecord(seg.id, seg.startMs)
-        .then((d) => {
-          if (!d || !d.url) { this.$message.warning('回放地址无效'); return }
-          this.$player.openUrl(d.url, title)
-        })
-        .catch((e) => { this.$message.error((e && e.message) || '回放失败') })
-    },
     del(row) {
       this.$confirm('删除后不可恢复，确定删除该录像片段吗？', '删除确认', {
         type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
@@ -174,10 +163,6 @@ export default {
           .then(() => { this.$message.success('已删除'); this.loadSegs() })
           .catch((e) => { this.$message.error((e && e.message) || '删除失败') })
       }).catch(() => {})
-    },
-    channelName() {
-      const c = this.channelOptions.find((x) => x.id === this.channelId)
-      return (c && c.name) || '通道'
     },
     segTip(seg) {
       return `${this.fmtClock(seg.startMs)} – ${this.fmtClock(seg.endMs)}（${this.fmtDur(seg.durationMs || (seg.endMs - seg.startMs))}）`

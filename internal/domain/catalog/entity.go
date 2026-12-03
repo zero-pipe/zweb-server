@@ -10,6 +10,12 @@ const (
 	TargetChannel = "channel"
 )
 
+// 目录挂载维度（与客户端目录 scope 对齐）。
+const (
+	MountScopeRegion = "region"
+	MountScopeGroup  = "group"
+)
+
 // Region 行政区划节点。
 type Region struct {
 	ID         int64  `json:"id"`
@@ -101,6 +107,10 @@ type Repository interface {
 	Unmount(regionID, groupID *int64, targetType string, targetIDs []int64) error
 	// CountDevicesByIDs 统计给定设备 id 中真实存在的数量（挂载前校验）。
 	CountDevicesByIDs(ids []int64) (int64, error)
+	// CountMountedChannels 统计某维度下（按通道 id 去重）的通道总数 / 在线通道数。
+	// 归属只认 zws_catalog 挂载：设备挂载取其全部通道；region 维度另含区划直挂通道。
+	// 在线口径与树节点一致 = 通道在线且所属设备在线。
+	CountMountedChannels(scope string) (total, online int64, err error)
 	// ListMountedDevices 节点下设备分页（join 设备/绑定/通道计数）。
 	ListMountedDevices(regionID, groupID *int64, page, count int, query, protocol, status string) ([]*MountedDevice, int64, error)
 	// ListRegionChannelMounts 全部区划下挂载的通道（GB 目录预览）。

@@ -43,6 +43,12 @@ type Node struct {
 	Capabilities []string
 }
 
+// Summary 目录概览（客户端根节点徽标）：当前 scope 下通道总数 / 在线通道数（已去重）。
+type Summary struct {
+	ChannelTotal  int64
+	ChannelOnline int64
+}
+
 // Service 客户端目录服务。
 type Service struct {
 	catalog  domcatalog.Repository
@@ -69,6 +75,29 @@ func (s *Service) Children(parentType string, parentID int64, scope string) ([]*
 	default:
 		return nil, fmt.Errorf("不支持的 parentType: %s", parentType)
 	}
+}
+
+// Summary 目录概览：与 root() 采用同一维度回退逻辑（region 为空回退 group），
+// 只统计通道（不统计设备），归属只认 zws_catalog 挂载，多挂载按通道 id 去重。
+func (s *Service) Summary(scope string) (*Summary, error) {
+	if strings.TrimSpace(scope) != TypeGroup {
+		regions, err := s.catalog.ListRegionNodesByParent(nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(regions) > 0 {
+			total, online, err := s.catalog.CountMountedChannels(domcatalog.MountScopeRegion)
+			if err != nil {
+				return nil, err
+			}
+			return &Summary{ChannelTotal: total, ChannelOnline: online}, nil
+		}
+	}
+	total, online, err := s.catalog.CountMountedChannels(domcatalog.MountScopeGroup)
+	if err != nil {
+		return nil, err
+	}
+	return &Summary{ChannelTotal: total, ChannelOnline: online}, nil
 }
 
 // root 顶层：默认区划树；区划为空回退业务分组树。

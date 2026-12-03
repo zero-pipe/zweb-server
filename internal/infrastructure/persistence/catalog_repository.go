@@ -393,6 +393,41 @@ func (r *CatalogRepository) ListRegionChannelMounts() ([]*catalog.ChannelMount, 
 	return out, nil
 }
 
+// CountMountedChannels 统计某维度下按通道 id 去重后的总数 / 在线数。
+// 归属唯一事实源 = zws_catalog：设备挂载 → 该设备的全部通道；
+// region 维度另含 GB 目录自动挂载产生的区划直挂通道（group 维度不直挂通道）。
+// 在线口径与树节点一致 = 通道在线且所属设备在线。
+func (r *CatalogRepository) CountMountedChannels(scope string) (int64, int64, error) {
+	dim := "k.region_id IS NOT NULL"
+	if scope == catalog.MountScopeGroup {
+		dim = "k.group_id IS NOT NULL"
+	}
+
+	// 子查询只产出挂载范围内的通道 id；UNION 自带去重，外层再 COUNT(DISTINCT)。
+	sub := "SELECT ch.id FROM zws_catalog k " +
+		"JOIN zws_device dv ON dv.id = k.target_id " +
+		"JOIN zws_channel ch ON ch.device_id = dv.id " +
+		"WHERE k.target_type = '" + catalog.TargetDevice + "' AND " + dim
+	if scope != catalog.MountScopeGroup {
+		sub += " UNION SELECT k.target_id FROM zws_catalog k " +
+			"WHERE k.target_type = '" + catalog.TargetChannel + "' AND k.region_id IS NOT NULL"
+	}
+
+	query := "SELECT COUNT(DISTINCT c.id) AS total, " +
+		"COUNT(DISTINCT CASE WHEN c.online = 1 AND d.online = 1 THEN c.id END) AS online " +
+		"FROM zws_channel c JOIN zws_device d ON d.id = c.device_id " +
+		"WHERE c.id IN (" + sub + ")"
+
+	var row struct {
+		Total  int64 `gorm:"column:total"`
+		Online int64 `gorm:"column:online"`
+	}
+	if err := r.db.Raw(query).Scan(&row).Error; err != nil {
+		return 0, 0, err
+	}
+	return row.Total, row.Online, nil
+}
+
 // ---------------- 区划编码映射 ----------------
 func (r *CatalogRepository) ListMappings() ([]*catalog.RegionCodeMapping, error) {
 	type row struct {
