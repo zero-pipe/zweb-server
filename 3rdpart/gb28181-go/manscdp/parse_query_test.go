@@ -43,7 +43,50 @@ func TestParsePTZPosition(t *testing.T) {
 	}
 }
 
-func TestParseCruiseTrackList(t *testing.T) {
+func TestParseCruiseTrackListStandard(t *testing.T) {
+	body := []byte(`<?xml version="1.0" encoding="GB2312"?>
+<Response><CmdType>CruiseTrackListQuery</CmdType><SN>1</SN>
+<DeviceID>ch1</DeviceID><Result>OK</Result>
+<CruiseTrackList Num="2">
+  <CruiseTrack><Number>0</Number><Name>day</Name></CruiseTrack>
+  <CruiseTrack><Number>1</Number><Name>night</Name></CruiseTrack>
+</CruiseTrackList></Response>`)
+	msg, err := Parse(body)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	list := msg.CruiseTrackList
+	if list == nil || len(list.Tracks) != 2 || list.Num != 2 {
+		t.Fatalf("unexpected list: %+v", list)
+	}
+	if list.Tracks[1].Number != 1 || list.Tracks[1].Name != "night" {
+		t.Fatalf("unexpected track: %+v", list.Tracks[1])
+	}
+}
+
+func TestParseCruiseTrackStandard(t *testing.T) {
+	body := []byte(`<?xml version="1.0" encoding="GB2312"?>
+<Response><CmdType>CruiseTrackQuery</CmdType><SN>1</SN>
+<DeviceID>ch1</DeviceID><Result>OK</Result><SumNum>2</SumNum>
+<Number>0</Number><Name>day</Name>
+<CruisePointList Num="2">
+  <CruisePoint><PresetIndex>1</PresetIndex><StayTime>10</StayTime><Speed>8</Speed></CruisePoint>
+  <CruisePoint><PresetIndex>2</PresetIndex><StayTime>20</StayTime><Speed>6</Speed></CruisePoint>
+</CruisePointList></Response>`)
+	msg, err := Parse(body)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	track := msg.CruiseTrack
+	if track == nil || track.Name != "day" || len(track.Points) != 2 {
+		t.Fatalf("unexpected track: %+v", track)
+	}
+	if track.Points[0].PresetID != 1 || track.Points[1].StayTime != 20 || track.Points[1].Speed != 6 {
+		t.Fatalf("unexpected points: %+v", track.Points)
+	}
+}
+
+func TestParseCruiseTrackListVendorItem(t *testing.T) {
 	body := []byte(`<?xml version="1.0" encoding="GB2312"?>
 <Response><CmdType>CruiseTrackListQuery</CmdType><SN>1</SN>
 <DeviceID>ch1</DeviceID><Result>OK</Result><Num>1</Num>

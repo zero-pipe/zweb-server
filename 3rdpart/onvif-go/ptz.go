@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"time"
 
 	"zweb-server/3rdpart/onvif-go/internal/soap"
 )
@@ -277,6 +278,10 @@ func (c *Client) GetStatus(ctx context.Context, profileToken string) (*PTZStatus
 			PanTilt: resp.PTZStatus.MoveStatus.PanTilt,
 			Zoom:    resp.PTZStatus.MoveStatus.Zoom,
 		}
+	}
+
+	if t, err := time.Parse(time.RFC3339Nano, resp.PTZStatus.UTCTime); err == nil {
+		status.UTCTime = t
 	}
 
 	return status, nil

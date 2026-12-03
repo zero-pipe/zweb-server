@@ -80,6 +80,86 @@ func (a onvifControlAdapter) RemovePreset(ctx context.Context, deviceID int64, p
 	return a.svc.RemovePreset(ctx, deviceID, profileToken, presetID)
 }
 
+// ===== 云台扩展：状态 / 绝对-相对定位 / 预置位巡游 =====
+
+func (a onvifControlAdapter) PTZStatus(ctx context.Context, deviceID int64, profileToken string) (*controlapp.PTZStatus, error) {
+	st, err := a.svc.PTZStatus(ctx, deviceID, profileToken)
+	if err != nil {
+		return nil, err
+	}
+	return &controlapp.PTZStatus{
+		Pan: st.Pan, Tilt: st.Tilt, Zoom: st.Zoom,
+		PanTiltSpace: st.PanTiltSpace, ZoomSpace: st.ZoomSpace,
+		MovePanTilt: st.MovePanTilt, MoveZoom: st.MoveZoom,
+		Error: st.Error, UTCTime: st.UTCTime,
+	}, nil
+}
+
+func (a onvifControlAdapter) MoveAbsolute(ctx context.Context, deviceID int64, profileToken string, pos controlapp.PTZVector, speed int) error {
+	return a.svc.MoveAbsolute(ctx, deviceID, profileToken, toOnvifVector(pos), speed)
+}
+
+func (a onvifControlAdapter) MoveRelative(ctx context.Context, deviceID int64, profileToken string, vec controlapp.PTZVector, speed int) error {
+	return a.svc.MoveRelative(ctx, deviceID, profileToken, toOnvifVector(vec), speed)
+}
+
+func (a onvifControlAdapter) ListPresetTours(ctx context.Context, deviceID int64, profileToken string) ([]controlapp.CruiseTrack, error) {
+	list, err := a.svc.ListPresetTours(ctx, deviceID, profileToken)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]controlapp.CruiseTrack, 0, len(list))
+	for _, t := range list {
+		out = append(out, fromOnvifTour(t))
+	}
+	return out, nil
+}
+
+func (a onvifControlAdapter) CreatePresetTour(ctx context.Context, deviceID int64, profileToken, name string) (string, error) {
+	id, err := a.svc.CreatePresetTour(ctx, deviceID, profileToken)
+	if err != nil {
+		return "", err
+	}
+	if name != "" {
+		if err := a.svc.SavePresetTour(ctx, deviceID, profileToken, onvifapp.PresetTour{Token: id, Name: name}); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+func (a onvifControlAdapter) SavePresetTour(ctx context.Context, deviceID int64, profileToken string, track controlapp.CruiseTrack) error {
+	tour := onvifapp.PresetTour{Token: track.ID, Name: track.Name}
+	for _, p := range track.Points {
+		tour.Spots = append(tour.Spots, onvifapp.PresetTourSpot{
+			PresetToken: p.PresetID, StaySec: p.StaySec, Speed: p.Speed,
+		})
+	}
+	return a.svc.SavePresetTour(ctx, deviceID, profileToken, tour)
+}
+
+func (a onvifControlAdapter) OperatePresetTour(ctx context.Context, deviceID int64, profileToken, trackID, operation string) error {
+	return a.svc.OperatePresetTour(ctx, deviceID, profileToken, trackID, operation)
+}
+
+func (a onvifControlAdapter) DeletePresetTour(ctx context.Context, deviceID int64, profileToken, trackID string) error {
+	return a.svc.DeletePresetTour(ctx, deviceID, profileToken, trackID)
+}
+
+func toOnvifVector(v controlapp.PTZVector) onvifapp.PTZVector {
+	return onvifapp.PTZVector{Pan: v.Pan, Tilt: v.Tilt, Zoom: v.Zoom}
+}
+
+func fromOnvifTour(t onvifapp.PresetTour) controlapp.CruiseTrack {
+	out := controlapp.CruiseTrack{ID: t.Token, Name: t.Name, State: t.State}
+	for _, s := range t.Spots {
+		out.Points = append(out.Points, controlapp.CruisePoint{
+			PresetID: s.PresetToken, StaySec: s.StaySec, Speed: s.Speed,
+		})
+	}
+	return out
+}
+
 // previewLiveAdapter 用预览服务实现录制所需的取流能力：确保 GB 流在 ZMS 上常驻并返回 RTSP。
 type previewLiveAdapter struct {
 	svc *previewapp.Service

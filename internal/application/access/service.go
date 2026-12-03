@@ -37,6 +37,16 @@ type Sender interface {
 	SendPTZ(deviceID, channelID, direction string, h, v, z int) error
 	SendPresetCmd(deviceID, channelID string, cmdCode, presetNo int) error
 	ListPresets(deviceID, channelID string) ([]gbsip.Preset, error)
+	// 2022 云台扩展：PTZ 精准状态查询 + 巡航（轨迹查询/点增删/速度/停留/启停）。
+	QueryPTZPosition(deviceID, channelID string) (gbsip.PTZPosition, error)
+	QueryCruiseTracks(deviceID, channelID string) ([]gbsip.CruiseTrack, error)
+	QueryCruiseTrack(deviceID, channelID string, number int) (gbsip.CruiseTrack, error)
+	CruiseAddPoint(deviceID, channelID string, track, preset int) error
+	CruiseDeletePoint(deviceID, channelID string, track, preset int) error
+	CruiseSetSpeed(deviceID, channelID string, track, speed int) error
+	CruiseSetDwell(deviceID, channelID string, track, seconds int) error
+	CruiseStart(deviceID, channelID string, track int) error
+	CruiseStop(deviceID, channelID string) error
 }
 
 // ONVIF ONVIF 接入能力子集（application/onvif.Service 经 main 适配注入）。
@@ -424,6 +434,95 @@ func (s *Service) presetCmd(deviceID int64, channelID string, code, presetNo int
 		return ErrSIPDisabled
 	}
 	return s.sip.SendPresetCmd(b.ExternalID, channelID, code, presetNo)
+}
+
+// PTZPosition 查询 PTZ 精准状态（2022，客户端只读使用）。
+func (s *Service) PTZPosition(ctx context.Context, deviceID int64, channelID string) (gbsip.PTZPosition, error) {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return gbsip.PTZPosition{}, err
+	}
+	if s.sip == nil {
+		return gbsip.PTZPosition{}, ErrSIPDisabled
+	}
+	return s.sip.QueryPTZPosition(b.ExternalID, channelID)
+}
+
+// CruiseTracks 查询巡航轨迹列表。
+func (s *Service) CruiseTracks(ctx context.Context, deviceID int64, channelID string) ([]gbsip.CruiseTrack, error) {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if s.sip == nil {
+		return nil, ErrSIPDisabled
+	}
+	return s.sip.QueryCruiseTracks(b.ExternalID, channelID)
+}
+
+// CruiseTrack 查询单条巡航轨迹（含巡航点）。
+func (s *Service) CruiseTrack(ctx context.Context, deviceID int64, channelID string, number int) (gbsip.CruiseTrack, error) {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return gbsip.CruiseTrack{}, err
+	}
+	if s.sip == nil {
+		return gbsip.CruiseTrack{}, ErrSIPDisabled
+	}
+	return s.sip.QueryCruiseTrack(b.ExternalID, channelID, number)
+}
+
+// CruiseAddPoint 加入巡航点。
+func (s *Service) CruiseAddPoint(ctx context.Context, deviceID int64, channelID string, track, preset int) error {
+	return s.cruiseCmd(deviceID, func(sip Sender, devID string) error {
+		return sip.CruiseAddPoint(devID, channelID, track, preset)
+	})
+}
+
+// CruiseDeletePoint 删除巡航点（preset=0 删除整组）。
+func (s *Service) CruiseDeletePoint(ctx context.Context, deviceID int64, channelID string, track, preset int) error {
+	return s.cruiseCmd(deviceID, func(sip Sender, devID string) error {
+		return sip.CruiseDeletePoint(devID, channelID, track, preset)
+	})
+}
+
+// CruiseSetSpeed 设置巡航速度。
+func (s *Service) CruiseSetSpeed(ctx context.Context, deviceID int64, channelID string, track, speed int) error {
+	return s.cruiseCmd(deviceID, func(sip Sender, devID string) error {
+		return sip.CruiseSetSpeed(devID, channelID, track, speed)
+	})
+}
+
+// CruiseSetDwell 设置巡航停留时间（秒）。
+func (s *Service) CruiseSetDwell(ctx context.Context, deviceID int64, channelID string, track, seconds int) error {
+	return s.cruiseCmd(deviceID, func(sip Sender, devID string) error {
+		return sip.CruiseSetDwell(devID, channelID, track, seconds)
+	})
+}
+
+// CruiseStart 开始巡航。
+func (s *Service) CruiseStart(ctx context.Context, deviceID int64, channelID string, track int) error {
+	return s.cruiseCmd(deviceID, func(sip Sender, devID string) error {
+		return sip.CruiseStart(devID, channelID, track)
+	})
+}
+
+// CruiseStop 停止巡航。
+func (s *Service) CruiseStop(ctx context.Context, deviceID int64, channelID string) error {
+	return s.cruiseCmd(deviceID, func(sip Sender, devID string) error {
+		return sip.CruiseStop(devID, channelID)
+	})
+}
+
+func (s *Service) cruiseCmd(deviceID int64, fn func(Sender, string) error) error {
+	b, err := s.gbBinding(deviceID)
+	if err != nil {
+		return err
+	}
+	if s.sip == nil {
+		return ErrSIPDisabled
+	}
+	return fn(s.sip, b.ExternalID)
 }
 
 // ===== 内部 =====

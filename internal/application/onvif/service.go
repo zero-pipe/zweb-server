@@ -68,6 +68,41 @@ type Preset struct {
 	Name string
 }
 
+// PTZStatus PTZ 状态（GetStatus）。
+type PTZStatus struct {
+	Pan          float64
+	Tilt         float64
+	Zoom         float64
+	PanTiltSpace string
+	ZoomSpace    string
+	MovePanTilt  string // IDLE / MOVING / UNKNOWN（设备支持时）
+	MoveZoom     string
+	Error        string
+	UTCTime      string
+}
+
+// PTZVector 绝对/相对位置（未给出的轴不下发）。
+type PTZVector struct {
+	Pan  *float64
+	Tilt *float64
+	Zoom *float64
+}
+
+// PresetTour 预置位巡游。
+type PresetTour struct {
+	Token string
+	Name  string
+	State string
+	Spots []PresetTourSpot
+}
+
+// PresetTourSpot 巡游点。
+type PresetTourSpot struct {
+	PresetToken string
+	StaySec     int
+	Speed       int // 1~10（平台档位，0=设备默认）
+}
+
 // Notification 一条 PullPoint 事件通知（已归一化）。
 type Notification struct {
 	Topic       string
@@ -113,6 +148,24 @@ type Client interface {
 	SearchRecordings(ctx context.Context, sourceToken string, fromMs, toMs int64) ([]port.DeviceRecording, error)
 	// ReplayURI 取某录像的回放 RTSP 地址（Profile G Replay）。
 	ReplayURI(ctx context.Context, recordingToken string) (string, error)
+
+	// GetStatus 查询 PTZ 状态（位置/移动状态）。
+	GetStatus(ctx context.Context, profileToken string) (*PTZStatus, error)
+	// AbsoluteMove 绝对定位（position 中给出的轴生效；speed 归一化 0~1，0 表示设备默认）。
+	AbsoluteMove(ctx context.Context, profileToken string, position PTZVector, speed float64) error
+	// RelativeMove 相对定位（translation 中给出的轴生效）。
+	RelativeMove(ctx context.Context, profileToken string, translation PTZVector, speed float64) error
+
+	// GetPresetTours 预置位巡游列表。
+	GetPresetTours(ctx context.Context, profileToken string) ([]PresetTour, error)
+	// CreatePresetTour 新建空巡游，返回 token。
+	CreatePresetTour(ctx context.Context, profileToken string) (string, error)
+	// ModifyPresetTour 覆盖更新巡游（巡游点增删均提交完整巡游）。
+	ModifyPresetTour(ctx context.Context, profileToken string, tour PresetTour) error
+	// OperatePresetTour 启动/停止/暂停巡游（operation: Start / Stop / Pause）。
+	OperatePresetTour(ctx context.Context, profileToken, tourToken, operation string) error
+	// RemovePresetTour 删除巡游。
+	RemovePresetTour(ctx context.Context, profileToken, tourToken string) error
 }
 
 // Factory 按接入地址与凭据创建会话（初始化服务端点）。
@@ -364,6 +417,118 @@ func (s *Service) RemovePreset(ctx context.Context, deviceID int64, profileToken
 	return s.withPTZClient(ctx, deviceID, func(c Client) error {
 		return c.RemovePreset(ctx, profileToken, presetToken)
 	})
+}
+
+// PTZStatus 查询云台状态（位置 + 移动状态）。
+func (s *Service) PTZStatus(ctx context.Context, deviceID int64, profileToken string) (PTZStatus, error) {
+	if strings.TrimSpace(profileToken) == "" {
+		return PTZStatus{}, errors.New("缺少 profile token")
+	}
+	var out PTZStatus
+	err := s.withPTZClient(ctx, deviceID, func(c Client) error {
+		st, err := c.GetStatus(ctx, profileToken)
+		if err != nil {
+			return err
+		}
+		out = *st
+		return nil
+	})
+	return out, err
+}
+
+// MoveAbsolute 绝对定位（speed 为平台档位 1~10，0 表示设备默认）。
+func (s *Service) MoveAbsolute(ctx context.Context, deviceID int64, profileToken string, pos PTZVector, speed int) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.AbsoluteMove(ctx, profileToken, pos, speedRatio(speed))
+	})
+}
+
+// MoveRelative 相对定位（speed 为平台档位 1~10，0 表示设备默认）。
+func (s *Service) MoveRelative(ctx context.Context, deviceID int64, profileToken string, vec PTZVector, speed int) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.RelativeMove(ctx, profileToken, vec, speedRatio(speed))
+	})
+}
+
+// ListPresetTours 预置位巡游列表。
+func (s *Service) ListPresetTours(ctx context.Context, deviceID int64, profileToken string) ([]PresetTour, error) {
+	if strings.TrimSpace(profileToken) == "" {
+		return nil, errors.New("缺少 profile token")
+	}
+	var out []PresetTour
+	err := s.withPTZClient(ctx, deviceID, func(c Client) error {
+		list, err := c.GetPresetTours(ctx, profileToken)
+		if err != nil {
+			return err
+		}
+		out = list
+		return nil
+	})
+	return out, err
+}
+
+// CreatePresetTour 新建空巡游，返回设备 token。
+func (s *Service) CreatePresetTour(ctx context.Context, deviceID int64, profileToken string) (string, error) {
+	if strings.TrimSpace(profileToken) == "" {
+		return "", errors.New("缺少 profile token")
+	}
+	var token string
+	err := s.withPTZClient(ctx, deviceID, func(c Client) error {
+		t, err := c.CreatePresetTour(ctx, profileToken)
+		if err != nil {
+			return err
+		}
+		token = t
+		return nil
+	})
+	return token, err
+}
+
+// SavePresetTour 覆盖更新巡游。
+func (s *Service) SavePresetTour(ctx context.Context, deviceID int64, profileToken string, tour PresetTour) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.ModifyPresetTour(ctx, profileToken, tour)
+	})
+}
+
+// OperatePresetTour 启动/停止/暂停巡游。
+func (s *Service) OperatePresetTour(ctx context.Context, deviceID int64, profileToken, tourToken, operation string) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.OperatePresetTour(ctx, profileToken, tourToken, operation)
+	})
+}
+
+// DeletePresetTour 删除巡游。
+func (s *Service) DeletePresetTour(ctx context.Context, deviceID int64, profileToken, tourToken string) error {
+	if strings.TrimSpace(profileToken) == "" {
+		return errors.New("缺少 profile token")
+	}
+	return s.withPTZClient(ctx, deviceID, func(c Client) error {
+		return c.RemovePresetTour(ctx, profileToken, tourToken)
+	})
+}
+
+// speedRatio 平台档位 1~10 → 归一化速度 0~1（0 表示不指定）。
+func speedRatio(speed int) float64 {
+	if speed <= 0 {
+		return 0
+	}
+	if speed > 10 {
+		speed = 10
+	}
+	return float64(speed) / 10
 }
 
 // Probe 单次探活（心跳）：成功置在线，失败置离线。

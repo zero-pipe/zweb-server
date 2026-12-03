@@ -89,6 +89,65 @@ type PresetSaveRequest struct {
 	Name     string `json:"name"`
 }
 
+// PTZStatus 云台状态（GB 为角度/变焦倍数；ONVIF 为默认坐标空间下的归一化值）
+type PTZStatus struct {
+	Pan          float64 `json:"pan"`
+	Tilt         float64 `json:"tilt"`
+	Zoom         float64 `json:"zoom"`
+	PanTiltSpace string  `json:"panTiltSpace"` // ONVIF 坐标空间 URI（GB 为空）
+	ZoomSpace    string  `json:"zoomSpace"`
+	MovePanTilt  string  `json:"movePanTilt"` // ONVIF：IDLE / MOVING / UNKNOWN
+	MoveZoom     string  `json:"moveZoom"`
+	Error        string  `json:"error"`
+	UtcTime      string  `json:"utcTime"`
+}
+
+type PTZAbsoluteRequest struct {
+	Pan   float64 `json:"pan"` // 目标水平位置（ONVIF 默认绝对空间）
+	Tilt  float64 `json:"tilt"`
+	Zoom  float64 `json:"zoom"`
+	Speed int64   `json:"speed"` // 速度档位 1~10，缺省设备默认
+}
+
+type PTZRelativeRequest struct {
+	Pan   float64 `json:"pan"` // 相对位移（0=该轴不动）
+	Tilt  float64 `json:"tilt"`
+	Zoom  float64 `json:"zoom"`
+	Speed int64   `json:"speed"`
+}
+
+type CruisePointItem struct {
+	PresetID string `json:"presetId"` // 预置位标识（GB 为编号字符串，ONVIF 为 token）
+	StaySec  int64  `json:"staySec"`  // 停留秒数
+	Speed    int64  `json:"speed"`    // 移动速度档位 1~10，0=设备默认
+}
+
+type CruiseTrackItem struct {
+	ID     string            `json:"id"` // GB 为巡航组号，ONVIF 为 tour token
+	Name   string            `json:"name"`
+	State  string            `json:"state"` // ONVIF：Idle / Touring / Paused
+	Points []CruisePointItem `json:"points"`
+}
+
+type CruiseTrackList struct {
+	List []CruiseTrackItem `json:"list"`
+}
+
+type CruiseTrackCreateRequest struct {
+	Name string `json:"name"`
+}
+
+type CruisePointRequest struct {
+	PresetID string `json:"presetId"`
+	StaySec  int64  `json:"staySec"`
+	Speed    int64  `json:"speed"`
+}
+
+type CruiseStartRequest struct {
+	Speed    int64 `json:"speed"`
+	DwellSec int64 `json:"dwellSec"`
+}
+
 type SimpleOK struct {
 	OK bool `json:"ok"`
 }
@@ -121,18 +180,27 @@ type PlaybackStartResult struct {
 
 // 客户端接口路径（gin 路由可用）。
 const (
-	PathAuthLogin                                  = "/api/v1/auth/login"
-	PathAuthLogout                                 = "/api/v1/auth/logout"
-	PathClientCatalogChildren                      = "/api/v1/client/catalog/children"
-	PathClientCatalogSummary                       = "/api/v1/client/catalog/summary"
-	PathClientChannelsChannelIdLiveStart           = "/api/v1/client/channels/:channelId/live/start"
-	PathClientChannelsChannelIdLiveHeartbeat       = "/api/v1/client/channels/:channelId/live/heartbeat"
-	PathClientChannelsChannelIdLiveStop            = "/api/v1/client/channels/:channelId/live/stop"
-	PathClientChannelsChannelIdPtz                 = "/api/v1/client/channels/:channelId/ptz"
-	PathClientChannelsChannelIdPresets             = "/api/v1/client/channels/:channelId/presets"
-	PathClientChannelsChannelIdPresetsPresetIdGoto = "/api/v1/client/channels/:channelId/presets/:presetId/goto"
-	PathClientChannelsChannelIdPresetsPresetId     = "/api/v1/client/channels/:channelId/presets/:presetId"
-	PathClientChannelsChannelIdPlaybackSegments    = "/api/v1/client/channels/:channelId/playback/segments"
-	PathClientChannelsChannelIdPlaybackStart       = "/api/v1/client/channels/:channelId/playback/start"
-	PathClientChannelsChannelIdPlaybackStop        = "/api/v1/client/channels/:channelId/playback/stop"
+	PathAuthLogin                                                = "/api/v1/auth/login"
+	PathAuthLogout                                               = "/api/v1/auth/logout"
+	PathClientCatalogChildren                                    = "/api/v1/client/catalog/children"
+	PathClientCatalogSummary                                     = "/api/v1/client/catalog/summary"
+	PathClientChannelsChannelIdLiveStart                         = "/api/v1/client/channels/:channelId/live/start"
+	PathClientChannelsChannelIdLiveHeartbeat                     = "/api/v1/client/channels/:channelId/live/heartbeat"
+	PathClientChannelsChannelIdLiveStop                          = "/api/v1/client/channels/:channelId/live/stop"
+	PathClientChannelsChannelIdPtz                               = "/api/v1/client/channels/:channelId/ptz"
+	PathClientChannelsChannelIdPresets                           = "/api/v1/client/channels/:channelId/presets"
+	PathClientChannelsChannelIdPresetsPresetIdGoto               = "/api/v1/client/channels/:channelId/presets/:presetId/goto"
+	PathClientChannelsChannelIdPresetsPresetId                   = "/api/v1/client/channels/:channelId/presets/:presetId"
+	PathClientChannelsChannelIdPtzStatus                         = "/api/v1/client/channels/:channelId/ptz/status"
+	PathClientChannelsChannelIdPtzAbsolute                       = "/api/v1/client/channels/:channelId/ptz/absolute"
+	PathClientChannelsChannelIdPtzRelative                       = "/api/v1/client/channels/:channelId/ptz/relative"
+	PathClientChannelsChannelIdCruiseTracks                      = "/api/v1/client/channels/:channelId/cruise/tracks"
+	PathClientChannelsChannelIdCruiseTracksTrackId               = "/api/v1/client/channels/:channelId/cruise/tracks/:trackId"
+	PathClientChannelsChannelIdCruiseTracksTrackIdPoints         = "/api/v1/client/channels/:channelId/cruise/tracks/:trackId/points"
+	PathClientChannelsChannelIdCruiseTracksTrackIdPointsPresetId = "/api/v1/client/channels/:channelId/cruise/tracks/:trackId/points/:presetId"
+	PathClientChannelsChannelIdCruiseTracksTrackIdStart          = "/api/v1/client/channels/:channelId/cruise/tracks/:trackId/start"
+	PathClientChannelsChannelIdCruiseStop                        = "/api/v1/client/channels/:channelId/cruise/stop"
+	PathClientChannelsChannelIdPlaybackSegments                  = "/api/v1/client/channels/:channelId/playback/segments"
+	PathClientChannelsChannelIdPlaybackStart                     = "/api/v1/client/channels/:channelId/playback/start"
+	PathClientChannelsChannelIdPlaybackStop                      = "/api/v1/client/channels/:channelId/playback/stop"
 )

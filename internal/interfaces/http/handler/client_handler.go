@@ -203,6 +203,180 @@ func (h *ClientHandler) PresetDelete(c *gin.Context) {
 	response.OK(c, clientapi.SimpleOK{OK: true})
 }
 
+// PTZStatus GET /api/v1/client/channels/:channelId/ptz/status
+func (h *ClientHandler) PTZStatus(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	st, err := h.control.PTZStatus(c.Request.Context(), id)
+	if err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.PTZStatus{
+		Pan: st.Pan, Tilt: st.Tilt, Zoom: st.Zoom,
+		PanTiltSpace: st.PanTiltSpace, ZoomSpace: st.ZoomSpace,
+		MovePanTilt: st.MovePanTilt, MoveZoom: st.MoveZoom,
+		Error: st.Error, UtcTime: st.UTCTime,
+	})
+}
+
+// PTZAbsolute POST /api/v1/client/channels/:channelId/ptz/absolute
+func (h *ClientHandler) PTZAbsolute(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	var req clientapi.PTZAbsoluteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, "参数格式错误")
+		return
+	}
+	pos := control.PTZVector{Pan: &req.Pan, Tilt: &req.Tilt, Zoom: &req.Zoom}
+	if err := h.control.MoveAbsolute(c.Request.Context(), id, pos, int(req.Speed)); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+// PTZRelative POST /api/v1/client/channels/:channelId/ptz/relative
+func (h *ClientHandler) PTZRelative(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	var req clientapi.PTZRelativeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, "参数格式错误")
+		return
+	}
+	vec := control.PTZVector{Pan: &req.Pan, Tilt: &req.Tilt, Zoom: &req.Zoom}
+	if err := h.control.MoveRelative(c.Request.Context(), id, vec, int(req.Speed)); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+// CruiseTracks GET /api/v1/client/channels/:channelId/cruise/tracks
+func (h *ClientHandler) CruiseTracks(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	list, err := h.control.ListCruiseTracks(c.Request.Context(), id)
+	if err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	out := make([]clientapi.CruiseTrackItem, 0, len(list))
+	for _, t := range list {
+		out = append(out, cruiseTrackItem(t))
+	}
+	response.OK(c, clientapi.CruiseTrackList{List: out})
+}
+
+// CruiseTrackCreate POST /api/v1/client/channels/:channelId/cruise/tracks
+func (h *ClientHandler) CruiseTrackCreate(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	var req clientapi.CruiseTrackCreateRequest
+	_ = c.ShouldBindJSON(&req)
+	track, err := h.control.CreateCruiseTrack(c.Request.Context(), id, req.Name)
+	if err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, cruiseTrackItem(*track))
+}
+
+// CruiseTrackDelete DELETE /api/v1/client/channels/:channelId/cruise/tracks/:trackId
+func (h *ClientHandler) CruiseTrackDelete(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	if err := h.control.RemoveCruiseTrack(c.Request.Context(), id, c.Param("trackId")); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+// CruisePointAdd POST /api/v1/client/channels/:channelId/cruise/tracks/:trackId/points
+func (h *ClientHandler) CruisePointAdd(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	var req clientapi.CruisePointRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, "参数格式错误")
+		return
+	}
+	point := control.CruisePoint{PresetID: req.PresetID, StaySec: int(req.StaySec), Speed: int(req.Speed)}
+	if err := h.control.AddCruisePoint(c.Request.Context(), id, c.Param("trackId"), point); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+// CruisePointDelete DELETE /api/v1/client/channels/:channelId/cruise/tracks/:trackId/points/:presetId
+func (h *ClientHandler) CruisePointDelete(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	if err := h.control.DeleteCruisePoint(c.Request.Context(), id, c.Param("trackId"), c.Param("presetId")); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+// CruiseStart POST /api/v1/client/channels/:channelId/cruise/tracks/:trackId/start
+func (h *ClientHandler) CruiseStart(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	var req clientapi.CruiseStartRequest
+	_ = c.ShouldBindJSON(&req)
+	if err := h.control.StartCruise(c.Request.Context(), id, c.Param("trackId"), int(req.Speed), int(req.DwellSec)); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+// CruiseStop POST /api/v1/client/channels/:channelId/cruise/stop
+func (h *ClientHandler) CruiseStop(c *gin.Context) {
+	id, ok := clientChannelID(c)
+	if !ok {
+		return
+	}
+	if err := h.control.StopCruise(c.Request.Context(), id); err != nil {
+		response.Fail(c, 7200, err.Error())
+		return
+	}
+	response.OK(c, clientapi.SimpleOK{OK: true})
+}
+
+func cruiseTrackItem(t control.CruiseTrack) clientapi.CruiseTrackItem {
+	out := clientapi.CruiseTrackItem{ID: t.ID, Name: t.Name, State: t.State}
+	for _, p := range t.Points {
+		out.Points = append(out.Points, clientapi.CruisePointItem{
+			PresetID: p.PresetID, StaySec: int64(p.StaySec), Speed: int64(p.Speed),
+		})
+	}
+	return out
+}
+
 // PlaybackSegments GET /api/v1/client/channels/:channelId/playback/segments?start=&end=
 func (h *ClientHandler) PlaybackSegments(c *gin.Context) {
 	id, ok := clientChannelID(c)

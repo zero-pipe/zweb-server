@@ -70,32 +70,66 @@ func parseHomePosition(body []byte) *HomePosition {
 	return hp
 }
 
+// cruisePointXML 巡航点：兼容规范 CruisePoint/PresetIndex 与厂商 Item/PresetID 写法。
+type cruisePointXML struct {
+	PointID     int    `xml:"PointID"`
+	PresetIndex int    `xml:"PresetIndex"`
+	PresetID    int    `xml:"PresetID"`
+	Name        string `xml:"Name"`
+	StayTime    int    `xml:"StayTime"`
+	Speed       int    `xml:"Speed"`
+}
+
+func (p cruisePointXML) toCruisePoint() CruisePoint {
+	preset := p.PresetIndex
+	if preset == 0 {
+		preset = p.PresetID
+	}
+	return CruisePoint{
+		PointID: p.PointID, PresetID: preset, Name: p.Name, StayTime: p.StayTime, Speed: p.Speed,
+	}
+}
+
+// cruiseTrackXML 巡航轨迹：兼容规范 CruiseTrack 与厂商 Item 写法。
+type cruiseTrackXML struct {
+	Number  int              `xml:"Number"`
+	Name    string           `xml:"Name"`
+	Points  []cruisePointXML `xml:"CruisePointList>CruisePoint"`
+	PointsX []cruisePointXML `xml:"CruisePointList>Item"`
+}
+
+func (t cruiseTrackXML) allPoints() []cruisePointXML {
+	return append(append([]cruisePointXML{}, t.Points...), t.PointsX...)
+}
+
 type cruiseTrackListXML struct {
 	Result string `xml:"Result"`
-	Num    int    `xml:"Num"`
-	Tracks []struct {
-		Number int    `xml:"Number"`
-		Name   string `xml:"Name"`
-		Points []struct {
-			PointID  int    `xml:"PointID"`
-			PresetID int    `xml:"PresetID"`
-			Name     string `xml:"Name"`
-			StayTime int    `xml:"StayTime"`
-			Speed    int    `xml:"Speed"`
-		} `xml:"CruisePointList>Item"`
-	} `xml:"CruiseTrackList>Item"`
+	SumNum int    `xml:"SumNum"`
+	// Num 是 CruiseTrackList 的属性；<Num> 元素形式兼容旧实现。
+	Num  int `xml:"Num"`
+	List struct {
+		Num     int              `xml:"Num,attr"`
+		Tracks  []cruiseTrackXML `xml:"CruiseTrack"`
+		TracksX []cruiseTrackXML `xml:"Item"`
+	} `xml:"CruiseTrackList"`
 }
 
 func parseCruiseTrackList(body []byte) *CruiseTrackList {
 	var doc cruiseTrackListXML
 	_ = xml.Unmarshal(body, &doc)
-	out := &CruiseTrackList{Result: valueOr(doc.Result, ExtractTag(body, "Result")), Num: doc.Num}
-	for _, t := range doc.Tracks {
+	tracks := append([]cruiseTrackXML{}, doc.List.Tracks...)
+	tracks = append(tracks, doc.List.TracksX...)
+	out := &CruiseTrackList{Result: valueOr(doc.Result, ExtractTag(body, "Result")), Num: doc.SumNum}
+	if out.Num == 0 {
+		out.Num = doc.List.Num
+	}
+	if out.Num == 0 {
+		out.Num = doc.Num
+	}
+	for _, t := range tracks {
 		track := CruiseTrack{Number: t.Number, Name: t.Name}
-		for _, p := range t.Points {
-			track.Points = append(track.Points, CruisePoint{
-				PointID: p.PointID, PresetID: p.PresetID, Name: p.Name, StayTime: p.StayTime, Speed: p.Speed,
-			})
+		for _, p := range t.allPoints() {
+			track.Points = append(track.Points, p.toCruisePoint())
 		}
 		out.Tracks = append(out.Tracks, track)
 	}
@@ -105,32 +139,33 @@ func parseCruiseTrackList(body []byte) *CruiseTrackList {
 	return out
 }
 
-type cruiseTrackXML struct {
-	Result      string `xml:"Result"`
-	CruiseTrack struct {
-		Number int    `xml:"Number"`
-		Name   string `xml:"Name"`
-		Points []struct {
-			PointID  int    `xml:"PointID"`
-			PresetID int    `xml:"PresetID"`
-			Name     string `xml:"Name"`
-			StayTime int    `xml:"StayTime"`
-			Speed    int    `xml:"Speed"`
-		} `xml:"CruisePointList>Item"`
+type cruiseTrackXMLResp struct {
+	Result  string           `xml:"Result"`
+	SumNum  int              `xml:"SumNum"`
+	Number  int              `xml:"Number"`
+	Name    string           `xml:"Name"`
+	Points  []cruisePointXML `xml:"CruisePointList>CruisePoint"`
+	PointsX []cruisePointXML `xml:"CruisePointList>Item"`
+	Wrapped struct {
+		Number  int              `xml:"Number"`
+		Name    string           `xml:"Name"`
+		Points  []cruisePointXML `xml:"CruisePointList>CruisePoint"`
+		PointsX []cruisePointXML `xml:"CruisePointList>Item"`
 	} `xml:"CruiseTrack"`
 }
 
 func parseCruiseTrack(body []byte) *CruiseTrack {
-	var doc cruiseTrackXML
+	var doc cruiseTrackXMLResp
 	_ = xml.Unmarshal(body, &doc)
-	track := &CruiseTrack{
-		Number: doc.CruiseTrack.Number,
-		Name:   doc.CruiseTrack.Name,
+	track := &CruiseTrack{Number: doc.Number, Name: doc.Name}
+	points := append(append([]cruisePointXML{}, doc.Points...), doc.PointsX...)
+	// 规范/部分设备把轨迹包在 <CruiseTrack> 里。
+	if doc.Number == 0 && doc.Name == "" && len(points) == 0 {
+		track.Number, track.Name = doc.Wrapped.Number, doc.Wrapped.Name
+		points = append(append([]cruisePointXML{}, doc.Wrapped.Points...), doc.Wrapped.PointsX...)
 	}
-	for _, p := range doc.CruiseTrack.Points {
-		track.Points = append(track.Points, CruisePoint{
-			PointID: p.PointID, PresetID: p.PresetID, Name: p.Name, StayTime: p.StayTime, Speed: p.Speed,
-		})
+	for _, p := range points {
+		track.Points = append(track.Points, p.toCruisePoint())
 	}
 	return track
 }

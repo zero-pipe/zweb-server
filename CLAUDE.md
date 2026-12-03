@@ -17,6 +17,7 @@
 - **前端复用模块**：播放器升级为全局单例插件 `this.$player.open/openUrl`（单弹窗、浅色加载态持续到首帧、换通道/换地址重建播放引擎）；电子地图画布抽为可复用 `components/map/MapCanvas.vue`，`/map` 只做编排
 - **客户端 API 契约（zplayer-base 桌面客户端）**：`api/openapi.json` 为 SSOT（`make api` 生成 Go/C++ 类型与路径常量，`make api-check` 防漂移，已进 `verify-local`）；`/api/v1/client/*`（统一目录树 / 直播 / 云台 / 预置位 / 云端回放）；服务端 PTZ 按协议分发（GB 复用 access，ONVIF 补透传）；客户端已改按契约对接。**铁律：双击通道只播放，云台/预置位仅用户手动触发**（详见 `docs/zws本体模型.md` §2 客户端 API 契约）
 
+- **控制能力（云台 / 预置位 / 巡航 / 定位与状态查询，协议层已实现，待真机）**：GB（MANSCDP PTZ 8 方向 + 变倍 + 停止；预置位 0x81 设置 / 0x82 调用 / 0x83 删除 + PresetQuery 列表；2022 PTZPosition 位置查询；巡航 0x84 加点 / 0x85 删点 / 0x86 速度 / 0x87 停留 / 0x88 启动 + CruiseTrackList/Track 查询，停止=PTZ stop）与 ONVIF（ContinuousMove / Stop；GetPresets / SetPreset / GotoPreset / RemovePreset；AbsoluteMove / RelativeMove / GetStatus；PresetTour 增删改查与 Start/Stop/Pause）；速度档位 1~10 映射到两端原生速度。GB 无绝对/相对定位与巡航路线建删（组号固定 0~255），对应接口返回「不支持」。客户端契约新增 `ptz/status`、`ptz/absolute|relative`、`cruise/*` 一组端点。完整矩阵见 `docs/zws本体模型.md` §2「设备接入与控制能力矩阵」
 - **设备存储与云端存储区分（Phase 0 地基）**：`zws_device.storage_kind`（cloud/device）为回放链路唯一判定；添加 NVR 默认 `device`；回放按通道反查来源分发（`record.SegmentProvider`，云=ZCS、设备本地=`application/playback`）；NVR 开启云端录制自动切 `cloud`。**客户端契约不变**（只认通道+时间+不透明片段标识）。
 - **设备侧录像 P1a（GB28181 已实现）**：`domain/port.PlaybackDriver` 协议 SPI + `application/playback` 编排；GB 走 RecordInfo 检索 + Playback INVITE（ZMS 出 `*_playback` 流），MediaStatus 121 自动回收；`gb28181` 协议操作种子新增 `record/playback`；客户端 catalog 对 `storage_kind=device` 通道带 `record/playback` 能力
 - **设备侧录像 P1b（ONVIF Profile G 已实现）**：3rdpart/onvif-go 新增 Recording Search / Replay（FindRecordings + 轮询结果 + EndSearch、GetReplayUri）；`application/onvif` 提供 SearchRecordings/ReplayURI；`application/playback` 新增 onvifDriver（检索录像条目 → GetReplayUri → ZMS `proxy/add` 拉流代理出 `*_playback` 流）；`onvif` 协议操作种子新增 `record/playback`；设备片段 `segmentId` 改为片段结束时间正数编码（兼容客户端 recordId>0 校验）。**ONVIF 按时间起播**依赖媒体节点在 RTSP PLAY 带 `Require: onvif-replay` + clock Range：本端已向 ZMS 传 `replay=1&range_from/range_to`，ZMS 支持前从录像起点拉流
@@ -33,7 +34,7 @@
 | 4 ONVIF 接入 | 设备鉴权 + profile 发现 + 心跳 + 事件订阅 | ✅ 已实现（真机验证；ONVIF 预览已可用） |
 | 5 预览 | 媒体节点 + mediakit + 播放器（只播放） | 🔄 **ONVIF 已通（RTSP 拉流代理）；GB 待真机联调** |
 | 5+ 目录地基 | gbcode 统一编码 + 215/216 分组码 + 目录上报落库/自动挂载 + 编码分配 + 目录预览 | ✅ 已实现（未做级联信令） |
-| 6 云台 | PTZ 控制 + 预置位（协议层，供客户端播放器） | 待做 |
+| 6 云台 | PTZ 控制 + 预置位 + 巡航 + 定位/状态查询（协议层，供客户端播放器） | ✅ 已实现（方向+速度+停止、预置位、巡航、PTZ 状态/绝对相对定位；待真机；GB 无绝对定位与巡航建删） |
 
 **本期范围契约（做 / 不做，硬边界）**：
 - 协议：只做 **gb28181 / onvif**。

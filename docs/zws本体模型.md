@@ -613,13 +613,75 @@ erDiagram
 - **事实源**：`api/openapi.json`（只覆盖客户端需要的面，与管理后台 API 隔离）；`api/examples/*.json` 为 golden；生成器 `api/gen/gen.mjs`（Node，无依赖）。
 - **生成物**（入库、禁止手改）：服务端 `internal/interfaces/http/clientapi/types_gen.go`；客户端 `zplayer-base/src/platform/api/zws_models.h`、`zws_endpoints.h`。改动流程：改 `openapi.json` → `make api` → 同步 examples → `make api-check`（进入 `verify-local`，漂移即失败）。
 - **命名空间**：`/api/v1/client/*`（登录/登出仍用 `/api/v1/auth/*`）。鉴权统一 `Authorization: Bearer <token>`；登录 `POST /auth/login` 明文密码（bcrypt，生产必须 HTTPS）。
-- **接口面**：统一目录懒加载 `GET /client/catalog/children`（region/group/device/channel，节点 id 带 `r:/g:/d:/c:` 前缀，通道带 `capabilities`）；目录概览 `GET /client/catalog/summary?scope=region|group`（客户端根节点徽标用：按 scope 统计去重后的通道总数 / 在线通道数，在线口径与树节点一致 = 通道在线且所属设备在线，不统计设备数）；直播 `POST /client/channels/{id}/live/start|heartbeat|stop`（`StreamResult.urls` map）；云台 `POST .../ptz`；预置位 `GET/POST .../presets`、`POST .../presets/{pid}/goto`、`DELETE .../presets/{pid}`；录像回放 `GET .../playback/segments`、`POST .../playback/start|stop`（服务端生成回放地址；云端封装 ZCS 细节，GB28181 / ONVIF Profile G 设备本地回放均已实现；来源对客户端透明）。
+- **接口面**：统一目录懒加载 `GET /client/catalog/children`（region/group/device/channel，节点 id 带 `r:/g:/d:/c:` 前缀，通道带 `capabilities`）；目录概览 `GET /client/catalog/summary?scope=region|group`（客户端根节点徽标用：按 scope 统计去重后的通道总数 / 在线通道数，在线口径与树节点一致 = 通道在线且所属设备在线，不统计设备数）；直播 `POST /client/channels/{id}/live/start|heartbeat|stop`（`StreamResult.urls` map）；云台 `POST .../ptz`、`GET .../ptz/status`、`POST .../ptz/absolute|relative`；预置位 `GET/POST .../presets`、`POST .../presets/{pid}/goto`、`DELETE .../presets/{pid}`；巡航 `GET/POST .../cruise/tracks`、`DELETE .../cruise/tracks/{tid}`、`POST .../cruise/tracks/{tid}/points`、`DELETE .../cruise/tracks/{tid}/points/{pid}`、`POST .../cruise/tracks/{tid}/start`、`POST .../cruise/stop`（GB=巡航组、ONVIF=PresetTour；GB 无建/删路线，组号固定 0~255）；录像回放 `GET .../playback/segments`、`POST .../playback/start|stop`（服务端生成回放地址；云端封装 ZCS 细节，GB28181 / ONVIF Profile G 设备本地回放均已实现；来源对客户端透明）。
 - **交互铁律**：**双击/选择通道起播只出画面，不调用任何云台/预置位接口**；云台与预置位只在用户显式打开云台面板或点击按钮时按需拉取，失败静默降级（面板置灰/轻提示），不得打断播放。通道是否支持云台以 `capabilities` 是否含 `ptz` 为准（GB 取 `channel_ext.ptz_type>0`，ONVIF 取 profile 的 PTZ 配置）。
 - **协议分发**：`application/control` 按 `binding.protocol` 分发——GB 复用 `access.Service` 的 SIP 控制方法，ONVIF 经 `onvif.Service`（本轮补齐 `Client`/`onvifdrv` 的 PTZ/预置位透传）。尚未把 PTZ 收进 `channeldrv.Driver`（留待插件化收敛时一并做）。
 - **存储来源与回放路由（客户端不感知存储类型）**：客户端回放只认**通道 + 时间**（`GET .../playback/segments?start=&end=`）与**不透明片段标识**（`POST .../playback/start {segmentId,startMs}`），从不传存储类型。服务端以通道所属设备的 `zws_device.storage_kind` 反查链路：
   - `cloud` → 平台云端录像（ZCS + `zws_cloud_record`，已实现）；
   - `device` → 设备本地存储（NVR 硬盘等），回放走设备接入协议：**GB28181 已实现**（RecordInfo 检索 + Playback INVITE，媒体经 ZMS 出 `*_playback` 流）；**ONVIF Profile G 已实现**（Recording Search `FindRecordings/GetRecordingSearchResults` 检索录像条目 + `GetReplayUri` 取设备回放 RTSP，媒体经 ZMS 拉流代理出 `*_playback` 流）；SDK 插件（P2）实现同一 `domain/port.PlaybackDriver`。设备片段不落平台库，`segmentId` 以片段结束时间（epoch 毫秒，正数）作不透明标识（客户端不解析、原样回传；通道已先行分发存储来源，不会与云端自增 id 混淆）。ONVIF 按时间起播依赖媒体节点在 RTSP PLAY 携带 `Require: onvif-replay` + `Range: clock=<UTC>`（本端已把 `replay=1&range_from/range_to` 传给 ZMS；ZMS 支持前从录像起点起播）。
   - 设备加入云端录制后 `storage_kind` 切为 `cloud`，**同一通道任一时刻只走一种来源**，客户端时间轴与片段语义不变；`segmentId` 由服务端生成/校验，客户端原样回传即可（无契约结构变更）。
+
+**设备接入与控制能力矩阵（实现状态）**
+
+> 状态口径：**✅** 已实现且真机验证；**🔧** 已实现、待真机验收；**⬜** 未实现（括号内注明协议库是否已有底层能力）。
+> 本表是“协议层实际做到哪一步”的唯一清单；某能力是否对该通道开放，仍以 `zws_protocol_operation` + 通道 `capabilities` 为准。
+> 云台/预置位只经 `/api/v1/client/*` 提供给桌面客户端，**web 播放器不接入**；**双击起播不触发任何云台/预置位调用**。
+
+**接入与设备管理**
+
+| 能力 | gb28181 | onvif |
+|---|---|---|
+| 注册与鉴权 | SIP REGISTER + Digest 鉴权，过期前重注册（🔧） | HTTP Digest 主动鉴权，每次请求带凭据（✅） |
+| 心跳与离线 | SIP Keepalive；心跳周期默认 60s，180s 无心跳置离线（🔧） | GetDeviceInformation 探活：30s 心跳、15s 扫描启用设备、90s 窗口置离线（✅） |
+| 设备信息补全 | DeviceInfo 查询回填厂商/型号/固件/序列号（🔧） | GetDeviceInformation 同（✅） |
+| 目录与通道 | Catalog 订阅 → 目录/通道落库；通道扩展保存国标目录字段（🔧） | GetProfiles 归一化：一个视频源=一个通道，主/子/三码流（✅） |
+| 事件订阅 | Catalog / Alarm / MobilePosition 订阅开关 + 到期续订（🔧） | PullPoint 订阅开关 / 周期拉取 / 续订（✅） |
+| 报警与位置落库 | Alarm 落 `zws_alarm`；MobilePosition 落位置（🔧） | PullPoint 主题映射（motion / intrusion / linecross / loiter / tamper / videoloss 等）落 D 切片（✅） |
+
+**媒体**
+
+| 能力 | gb28181 | onvif |
+|---|---|---|
+| 实时预览 | SIP INVITE → RTP(PS) → ZMS（🔧） | GetStreamURI → ZMS RTSP 拉流代理（✅） |
+| 预览看护 | 引用计数会话 + 5s 码率/I 帧巡检 + 异常自动重建（🔧） | 同（✅） |
+| 连续录制 | 复用预览源 → ZCS 落 PS（🔧） | 同（✅） |
+
+**云台（PTZ）**
+
+| 能力 | gb28181 | onvif |
+|---|---|---|
+| 方向控制 | MANSCDP PTZ 指令：8 方向 + 变倍 + 停止（🔧） | SOAP ContinuousMove（同方向集）+ Stop（🔧） |
+| 速度 | 客户端档位 1~10 → 水平/垂直 25~250、变倍 1~16（🔧） | 档位/10 → 归一化速度 0.1~1.0（pan/tilt/zoom 向量）（🔧） |
+| 停止 | `direction=stop`，水平/垂直/变倍全停（🔧） | `Stop(panTilt=true, zoom=true)`（🔧） |
+| 绝对/相对定位 | — 不适用（国标前端 PTZ 指令只有方向/变倍/停止，无坐标系定位语义） | AbsoluteMove / RelativeMove；请求三轴必填（相对定位 0=该轴不动），速度档位 1~10 归一化（🔧） |
+| 位置/状态查询 | 2022 PTZPosition 查询（CmdType=PTZPosition，回 Pan/Tilt/Zoom）（🔧） | GetStatus：Position / MoveStatus(IDLE·MOVING·UNKNOWN) / UtcTime / Error（🔧） |
+| 巡航 / 预置位巡游 | 前端控制 0x84 加点 / 0x85 删点 / 0x86 速度 / 0x87 停留秒 / 0x88 启动，停止=PTZ stop；路线列表/详情走 2022 CruiseTrackList / CruiseTrack 查询（🔧） | PresetTour：GetPresetTours / GetPresetTour / CreatePresetTour / ModifyPresetTour / OperatePresetTour(Start·Stop·Pause·Unpause) / RemovePresetTour；每点位独立速度与停留时长（🔧） |
+
+**预置位**
+
+| 能力 | gb28181 | onvif |
+|---|---|---|
+| 列表 | SIP PresetQuery，5s 超时（🔧） | GetPresets（🔧） |
+| 设置 | 前端控制 0x81，编号 1~255（单字节；后端未强校验 >255）（🔧） | SetPreset（PresetToken=编号字符串、Name=名称）（🔧） |
+| 调用 | 前端控制 0x82（🔧） | GotoPreset，使用设备默认速度（🔧） |
+| 删除 | 前端控制 0x83（🔧） | RemovePreset（🔧） |
+| 名称 | 由设备在查询时返回；设置时不下发名称（🔧） | 下发名称，设备分配/回传 token（🔧） |
+| 编号语义 | 数字 1~255（客户端契约约束） | 字符串 token；本平台写入时用编号字符串作 token，严格设备对不存在的 token 可能拒绝，**待真机确认**（🔧） |
+
+**设备侧录像（存储来源 `device`）**
+
+| 能力 | gb28181 | onvif |
+|---|---|---|
+| 录像检索 | RecordInfo 查询（30s 超时）（🔧） | Recording Search：FindRecordings + 结果轮询 + EndSearch（6s 会话）（🔧） |
+| 回放出流 | Playback INVITE → ZMS 出 `*_playback` 流（🔧） | GetReplayUri → ZMS 拉流代理出 `*_playback` 流（🔧；按时间起播待 ZMS 支持 Replay 参数） |
+| 结束回收 | MediaStatus 121 自动回收（🔧） | 停止时按代理 key 精确删除（🔧） |
+
+**底层已有、本期未接的控制能力（扩展清单，接入时按 §2 扩展点收敛）**
+
+- gb28181（`3rdpart/gb28181-go` 已具备）：看守位设置、布防/撤防、远程重启、抓图、录像控制。
+- onvif（`3rdpart/onvif-go` 已具备）：HomePosition（GotoHomePosition / SetHomePosition，未接客户端契约）。
+
+> 实现位置：`application/control` 按 `binding.protocol` 分发；GB → `access.Service` → `gbsip.Manager` → `3rdpart/gb28181-go`；ONVIF → `onvif.Service` → `onvifdrv` → `3rdpart/onvif-go`。同一能力两端保持同一客户端契约（方向枚举、速度档位 1~10、预置位字符串 id）。
 
 **国标级联（上级/下级平台）实施建议**
 - 边界：**本期不做**，不改变现有“设备接入”协议驱动结构；级联是平台间信令，单独成批。
