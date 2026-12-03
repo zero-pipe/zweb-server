@@ -7,11 +7,13 @@ package capability
 // 云台/预置位供**客户端播放器**使用，web 播放器不接入。
 // 录像查询、回放本期不做。
 const (
-	OpPlay   = "play"   // 实时预览
-	OpEvent  = "event"  // 事件订阅
-	OpPTZ    = "ptz"    // 云台控制
-	OpPreset = "preset" // 预置位
+	OpPlay     = "play"     // 实时预览
+	OpEvent    = "event"    // 事件订阅
+	OpPTZ      = "ptz"      // 云台控制
+	OpPreset   = "preset"   // 预置位
+	OpRecord   = "record"   // 设备侧录像检索
+	OpPlayback = "playback" // 设备侧录像回放
 )
 
 // AllOps 全部在册操作标识（用于展示/校验）。
-var AllOps = []string{OpPlay, OpEvent, OpPTZ, OpPreset}
+var AllOps = []string{OpPlay, OpEvent, OpPTZ, OpPreset, OpRecord, OpPlayback}

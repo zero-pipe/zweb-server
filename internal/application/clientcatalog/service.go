@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"zweb-server/internal/capability"
 	domcatalog "zweb-server/internal/domain/catalog"
 	"zweb-server/internal/domain/channel"
 	"zweb-server/internal/domain/device"
@@ -26,21 +27,21 @@ const (
 
 // Node 客户端目录树节点。
 type Node struct {
-	ID          string
-	Type        string
-	Name        string
-	Kind        string
-	DeviceType  string
-	Online      bool
-	HasChildren bool
-	DeviceCount int64
-	RegionID    int64
-	GroupID     int64
-	DeviceID    int64
-	ChannelID   int64
-	GBCode      string
-	DeviceCode  string
-	ChannelCode string
+	ID           string
+	Type         string
+	Name         string
+	Kind         string
+	DeviceType   string
+	Online       bool
+	HasChildren  bool
+	DeviceCount  int64
+	RegionID     int64
+	GroupID      int64
+	DeviceID     int64
+	ChannelID    int64
+	GBCode       string
+	DeviceCode   string
+	ChannelCode  string
 	Capabilities []string
 }
 
@@ -247,16 +248,16 @@ func (s *Service) deviceNode(d *domcatalog.MountedDevice) *Node {
 
 func (s *Service) channelNodeFrom(ch *channel.Channel, dev *device.Device) *Node {
 	n := &Node{
-		ID:          nodeID(TypeChannel, ch.ID),
-		Type:        TypeChannel,
-		Name:        ch.Name,
-		Kind:        ch.Kind,
-		Online:      ch.Online && (dev == nil || dev.Online),
-		ChannelID:   ch.ID,
-		DeviceID:    ch.DeviceID,
-		GBCode:      ch.GBCode,
-		ChannelCode: ch.InternalCode,
-		Capabilities: s.capabilities(ch),
+		ID:           nodeID(TypeChannel, ch.ID),
+		Type:         TypeChannel,
+		Name:         ch.Name,
+		Kind:         ch.Kind,
+		Online:       ch.Online && (dev == nil || dev.Online),
+		ChannelID:    ch.ID,
+		DeviceID:     ch.DeviceID,
+		GBCode:       ch.GBCode,
+		ChannelCode:  ch.InternalCode,
+		Capabilities: s.capabilities(ch, dev),
 	}
 	if dev != nil {
 		n.DeviceCode = dev.InternalCode
@@ -278,10 +279,11 @@ func (s *Service) channelNode(channelID int64, deviceCode string) *Node {
 	return n
 }
 
-// capabilities 读取通道能力（play 恒有；ptz/preset 以能力表 + 扩展 PTZType 为准）。
-func (s *Service) capabilities(ch *channel.Channel) []string {
-	out := []string{"play"}
-	seen := map[string]bool{"play": true}
+// capabilities 读取通道能力（play 恒有；ptz/preset 以能力表 + 扩展 PTZType 为准；
+// 设备本地存储（NVR）的通道额外带 record/playback —— 设备侧录像由接入协议支持）。
+func (s *Service) capabilities(ch *channel.Channel, dev *device.Device) []string {
+	out := []string{capability.OpPlay}
+	seen := map[string]bool{capability.OpPlay: true}
 	add := func(op string) {
 		if op == "" || seen[op] {
 			return
@@ -298,11 +300,16 @@ func (s *Service) capabilities(ch *channel.Channel) []string {
 		}
 	}
 	// 国标设备目录里的 PTZType>0 表示支持云台（与 ONVIF profile 落库语义一致）。
-	if !seen["ptz"] {
+	if !seen[capability.OpPTZ] {
 		if ext, err := s.channels.GetExt(ch.ID); err == nil && ext != nil && ext.PTZType > 0 {
-			add("ptz")
-			add("preset")
+			add(capability.OpPTZ)
+			add(capability.OpPreset)
 		}
+	}
+	// 设备本地存储（NVR 等）：录像查询/回放走设备接入协议（GB28181 已实现）。
+	if dev != nil && dev.StorageKind == device.StorageDevice {
+		add(capability.OpRecord)
+		add(capability.OpPlayback)
 	}
 	return out
 }

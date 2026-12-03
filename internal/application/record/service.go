@@ -16,6 +16,7 @@ import (
 	"zweb-server/internal/domain/channel"
 	"zweb-server/internal/domain/device"
 	domainmedia "zweb-server/internal/domain/media"
+	"zweb-server/internal/domain/port"
 	domainrecord "zweb-server/internal/domain/record"
 )
 
@@ -30,9 +31,17 @@ const (
 var (
 	ErrDeviceNotFound = errors.New("设备不存在")
 	ErrNoStorageNode  = errors.New("无在线的存储节点")
-	// ErrDeviceStoragePlayback 设备本地存储（NVR 硬盘等）回放尚未实现（Phase 1 预留）。
+	// ErrDeviceStoragePlayback 设备本地存储回放分发失败（未实现该协议或不支持）。
 	ErrDeviceStoragePlayback = errors.New("该设备使用本地存储，暂不支持设备录像回放")
 )
+
+// DevicePlayback 设备侧（NVR 本地存储）录像查询/回放能力（application/playback.Service 实现，
+// 由 cmd/server 注入；未注入时设备来源回放返回 ErrDeviceStoragePlayback）。
+type DevicePlayback interface {
+	ListRecords(ctx context.Context, ch *channel.Channel, dev *device.Device, b *device.Binding, fromMs, toMs int64) ([]port.RecordedSegment, error)
+	StartPlayback(ctx context.Context, ch *channel.Channel, dev *device.Device, b *device.Binding, startMs, endMs int64) (*port.PlaybackStream, error)
+	StopPlayback(ctx context.Context, ch *channel.Channel, dev *device.Device, b *device.Binding) error
+}
 
 // SegmentProvider 一种存储来源的录像查询/回放提供方（按设备 storage_kind 分发）。
 // cloud=平台云端录像（ZCS，已实现）；device=设备本地存储（NVR，Phase 1 实现）。
@@ -61,23 +70,81 @@ func (p cloudProvider) Stop(ctx context.Context, ch *channel.Channel, dev *devic
 	return p.s.stopCloud(ctx, ch, dev, segmentID)
 }
 
-// deviceProvider 设备本地存储提供方（NVR 硬盘等）。Phase 0 预留槽位：
-// 待 GB28181/ONVIF 实现 channeldrv.PlaybackDriver 后，在此经 Registry 分发到协议驱动。
-type deviceProvider struct{}
+// deviceProvider 设备本地存储提供方（NVR 硬盘等）：经 DevicePlayback（application/playback）
+// 按接入协议分发到 GB28181 / ONVIF(Profile G) / SDK 插件驱动。
+type deviceProvider struct {
+	devices device.Repository
+	pb      DevicePlayback
+}
 
 func (deviceProvider) Source() string { return device.StorageDevice }
 
-func (deviceProvider) List(context.Context, *channel.Channel, *device.Device, int64, int64) (*CloudRecordResult, error) {
-	return nil, ErrDeviceStoragePlayback
+func (p deviceProvider) List(ctx context.Context, ch *channel.Channel, dev *device.Device, fromMs, toMs int64) (*CloudRecordResult, error) {
+	if p.pb == nil {
+		return nil, ErrDeviceStoragePlayback
+	}
+	b, err := p.devices.GetBindingByDevice(dev.ID)
+	if err != nil {
+		return nil, err
+	}
+	segs, err := p.pb.ListRecords(ctx, ch, dev, b, fromMs, toMs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CloudSegment, 0, len(segs))
+	for _, s := range segs {
+		// 设备片段不落平台库：以 -EndMs 作不透明标识（客户端原样回传，起播时解码）。
+		id := -s.EndMs
+		if id == 0 {
+			id = -(s.StartMs + 1)
+		}
+		out = append(out, CloudSegment{
+			ID: id, StartMs: s.StartMs, EndMs: s.EndMs,
+			DurationMs: s.DurationMs, SizeBytes: s.SizeBytes,
+		})
+	}
+	return &CloudRecordResult{ChannelID: ch.ID, ChannelKey: liveStream(dev, ch), Segments: out}, nil
 }
 
-func (deviceProvider) Start(context.Context, *channel.Channel, *device.Device, int64, int64) (*PlaybackResult, error) {
-	return nil, ErrDeviceStoragePlayback
+func (p deviceProvider) Start(ctx context.Context, ch *channel.Channel, dev *device.Device, segmentID, startMs int64) (*PlaybackResult, error) {
+	if p.pb == nil {
+		return nil, ErrDeviceStoragePlayback
+	}
+	endMs := -segmentID
+	if endMs <= startMs {
+		return nil, errors.New("录像片段标识无效")
+	}
+	b, err := p.devices.GetBindingByDevice(dev.ID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := p.pb.StartPlayback(ctx, ch, dev, b, startMs, endMs)
+	if err != nil {
+		return nil, err
+	}
+	url := st.URLs["rtsp"]
+	if url == "" {
+		for _, u := range st.URLs {
+			url = u
+			break
+		}
+	}
+	if url == "" {
+		return nil, errors.New("回放地址为空")
+	}
+	return &PlaybackResult{URL: url, StartMs: startMs, DurationMs: endMs - startMs}, nil
 }
 
-// Stop 本地存储暂无平台侧会话，幂等空操作。
-func (deviceProvider) Stop(context.Context, *channel.Channel, *device.Device, int64) error {
-	return nil
+// Stop 停止设备侧回放（幂等）。
+func (p deviceProvider) Stop(ctx context.Context, ch *channel.Channel, dev *device.Device, _ int64) error {
+	if p.pb == nil {
+		return nil
+	}
+	b, err := p.devices.GetBindingByDevice(dev.ID)
+	if err != nil {
+		return err
+	}
+	return p.pb.StopPlayback(ctx, ch, dev, b)
 }
 
 // LiveStreamer 预览取流编排（preview.Service 适配）。返回 ZMS RTSP 地址供 ZCS 拉流录制。
@@ -214,12 +281,12 @@ type playbackSession struct {
 	stream    string
 }
 
-func NewService(plans domainrecord.Repository, devices device.Repository, channels channel.Repository, nodes domainmedia.Repository, live LiveStreamer, store StorageClient) *Service {
+func NewService(plans domainrecord.Repository, devices device.Repository, channels channel.Repository, nodes domainmedia.Repository, live LiveStreamer, store StorageClient, pb DevicePlayback) *Service {
 	s := &Service{plans: plans, devices: devices, channels: channels, nodes: nodes, live: live, store: store,
 		playSessions: make(map[int64]playbackSession)}
 	s.providers = map[string]SegmentProvider{
 		device.StorageCloud:  cloudProvider{s: s},
-		device.StorageDevice: deviceProvider{},
+		device.StorageDevice: deviceProvider{devices: devices, pb: pb},
 	}
 	return s
 }
@@ -519,9 +586,18 @@ func (s *Service) setState(channelKey string, cur, want int) {
 	_ = s.plans.SetChannelRecState(channelKey, want)
 }
 
-// ListCloud 查询某通道某天（毫秒区间）的录像片段，含回放基址。
-// 按设备存储来源分发：云端（ZCS）或设备本地（NVR，预留）。
+// ListCloud 云端录像片段查询（web「云端录像」页用，固定查平台 ZCS 云端录像，
+// 不按 storage_kind 分发；设备本地存储的录像不在该页管理）。
 func (s *Service) ListCloud(ctx context.Context, channelID, fromMs, toMs int64) (*CloudRecordResult, error) {
+	ch, dev, err := s.loadChannelDevice(channelID)
+	if err != nil {
+		return nil, err
+	}
+	return s.listCloud(ctx, ch, dev, fromMs, toMs)
+}
+
+// ListPlayback 客户端回放片段查询：按设备存储来源分发（cloud → ZCS；device → 设备接入协议）。
+func (s *Service) ListPlayback(ctx context.Context, channelID, fromMs, toMs int64) (*CloudRecordResult, error) {
 	ch, dev, err := s.loadChannelDevice(channelID)
 	if err != nil {
 		return nil, err

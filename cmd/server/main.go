@@ -24,6 +24,7 @@ import (
 	mapcfgapp "zweb-server/internal/application/mapcfg"
 	mediaapp "zweb-server/internal/application/media"
 	onvifapp "zweb-server/internal/application/onvif"
+	playbackapp "zweb-server/internal/application/playback"
 	previewapp "zweb-server/internal/application/preview"
 	recordapp "zweb-server/internal/application/record"
 	roleapp "zweb-server/internal/application/role"
@@ -170,9 +171,16 @@ func main() {
 	// 预览看护器：周期巡检媒体流存活/关键帧，自愈断流并回收无人引用的会话。
 	go previewSvc.Supervise(context.Background())
 
+	// 设备侧（NVR 本地存储）录像查询/回放：按接入协议分发（GB28181 已接，ONVIF/插件为后续扩展）。
+	playbackSvc := playbackapp.NewService(mediaRepo, mediaClient)
+	if sipMgr != nil {
+		playbackSvc.SetGBPlaybacker(sipMgr)
+		sipMgr.SetMediaStatusHandler(playbackSvc.HandleMediaStatus) // 回放结束（121）自动回收
+	}
+
 	// 录制：设备维度连续录制（复用预览取流 → ZCS 拉流落 PS）；看护器周期对齐任务与状态。
 	recordSvc := recordapp.NewService(recordRepo, deviceRepo, channelRepo, mediaRepo,
-		previewLiveAdapter{svc: previewSvc}, newStorageAdapter(storageclient.NewZCSClient()))
+		previewLiveAdapter{svc: previewSvc}, newStorageAdapter(storageclient.NewZCSClient()), playbackSvc)
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()

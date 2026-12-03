@@ -106,8 +106,9 @@ type Manager struct {
 	cfg   Config
 	hooks Hooks
 
-	mu    sync.RWMutex
-	peers map[string]peerInfo
+	mu          sync.RWMutex
+	peers       map[string]peerInfo
+	mediaStatus func(deviceID, channelID, notifyType string) // 可选：媒体状态通知（回放结束 121）
 }
 
 // New 创建管理器（尚未监听，需 SetHooks 后 Start）。
@@ -142,6 +143,11 @@ func New(cfg Config) (*Manager, error) {
 
 // SetHooks 注册业务回调（Start 前调用）。
 func (m *Manager) SetHooks(h Hooks) { m.hooks = h }
+
+// SetMediaStatusHandler 注入媒体状态通知处理（MediaStatus NotifyType=121 表示回放/下载文件发送结束）。
+func (m *Manager) SetMediaStatusHandler(f func(deviceID, channelID, notifyType string)) {
+	m.mediaStatus = f
+}
 
 // Config 返回创建时的配置。
 func (m *Manager) Config() Config { return m.cfg }
@@ -247,6 +253,9 @@ func (a messageAdapter) OnDeviceStatus(ctx context.Context, deviceID string, sta
 }
 
 func (a messageAdapter) OnMediaStatus(ctx context.Context, deviceID string, status *manscdp.MediaStatusNotify) error {
+	if a.m.mediaStatus != nil && status != nil {
+		a.m.mediaStatus(deviceID, "", status.NotifyType)
+	}
 	return nil
 }
 

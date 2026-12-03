@@ -17,9 +17,10 @@
 - **前端复用模块**：播放器升级为全局单例插件 `this.$player.open/openUrl`（单弹窗、浅色加载态持续到首帧、换通道/换地址重建播放引擎）；电子地图画布抽为可复用 `components/map/MapCanvas.vue`，`/map` 只做编排
 - **客户端 API 契约（zplayer-base 桌面客户端）**：`api/openapi.json` 为 SSOT（`make api` 生成 Go/C++ 类型与路径常量，`make api-check` 防漂移，已进 `verify-local`）；`/api/v1/client/*`（统一目录树 / 直播 / 云台 / 预置位 / 云端回放）；服务端 PTZ 按协议分发（GB 复用 access，ONVIF 补透传）；客户端已改按契约对接。**铁律：双击通道只播放，云台/预置位仅用户手动触发**（详见 `docs/zws本体模型.md` §2 客户端 API 契约）
 
-- **设备存储与云端存储区分（Phase 0 地基）**：`zws_device.storage_kind`（cloud/device）为回放链路唯一判定；添加 NVR 默认 `device`；回放按通道反查来源分发（`record.SegmentProvider`，云=ZCS 已实现、设备本地=预留）；NVR 开启云端录制自动切 `cloud`。**客户端契约不变**（只认通道+时间+不透明片段标识）。真实 NVR 设备侧回放（`channeldrv.PlaybackDriver`：GB 设备检索/回放、ONVIF Profile G）为 Phase 1
+- **设备存储与云端存储区分（Phase 0 地基）**：`zws_device.storage_kind`（cloud/device）为回放链路唯一判定；添加 NVR 默认 `device`；回放按通道反查来源分发（`record.SegmentProvider`，云=ZCS、设备本地=`application/playback`）；NVR 开启云端录制自动切 `cloud`。**客户端契约不变**（只认通道+时间+不透明片段标识）。
+- **设备侧录像 P1a（GB28181 已实现）**：`domain/port.PlaybackDriver` 协议 SPI + `application/playback` 编排；GB 走 RecordInfo 检索 + Playback INVITE（ZMS 出 `*_playback` 流），MediaStatus 121 自动回收；`gb28181` 协议操作种子新增 `record/playback`；客户端 catalog 对 `storage_kind=device` 通道带 `record/playback` 能力
 
-**后续规划（未开始）**：国标级联（上级/下级平台注册与目录推送，协议库已带 `cascade.Client`）+ 设备接入插件化（收敛 `preview.create`/`access` 的协议分支到 `channeldrv.Registry`，见 `docs/zws本体模型.md` §2「扩展点与后续规划」）+ **存储 Phase 1**（真实 NVR 设备侧录像查询/回放，GB28181·ONVIF 实现 `PlaybackDriver`）
+**后续规划（未开始）**：国标级联（上级/下级平台注册与目录推送，协议库已带 `cascade.Client`）+ 设备接入插件化（收敛 `preview.create`/`access` 的协议分支到 `channeldrv.Registry`，见 `docs/zws本体模型.md` §2「扩展点与后续规划」）+ **P1b ONVIF Profile G 设备侧回放**（等 Profile G 规范与真机）+ **P2 SDK 插件回放**（待用户重新设计简化方案）
 
 **路线图**（详见 `docs/zws本体模型.md` §2 设备接入实施计划）：
 
@@ -36,7 +37,7 @@
 **本期范围契约（做 / 不做，硬边界）**：
 - 协议：只做 **gb28181 / onvif**。
 - 能力（协议层）：**预览 / 云台 / 预置位 / 事件订阅**。其中**云台与预置位仅经接口提供给客户端播放器**；**web 播放器只做播放，不做云台/预置位 UI**。
-- **不做**：国标级联（上级/下级平台）、**国标设备侧**的录像查询/回放（经设备检索、回放）——本期仅预留接口 `channeldrv.PlaybackDriver` 与 `record.SegmentProvider(device)`（Phase 1 实现），**平台自录（ZCS）的云端录像回放除外**（见 E 切片）。
+- **不做**：国标级联（上级/下级平台）、**ONVIF 设备侧**录像查询/回放（Profile G，P1b 等资料）；**GB28181 设备侧录像查询/回放已实现（P1a）**；**平台自录（ZCS）的云端录像回放除外**（见 E 切片）。
 - 预览依赖外部 ZMS 媒体服务器（已具备实例）。
 - **录制/回放统一由 ZCS（zstorage）承担**（PS 落盘 + RTSP 回放）；**不使用 ZMS 的 MP4 录制**。ZMS 只做实时预览转封装，不做录像归档。
 
@@ -71,7 +72,7 @@
 | F 业务叠加 | route / route_point 等 | /map、路线管理 |
 | G 用户与配置 | user / role / api_key / access_token / gb_sip_config / object_store_config / mqtt_config / audit_log / dict | /user、/role、/dict、/infra、/gbConfig |
 
-本期已落地：**G 的 `zws_user`（登录）** + **A 物模型与接入 + B 能力体系 + G 国标 SIP 配置**（第 1 批地基）、**设备/通道管理与国标配置页**（第 2 批）、**GB28181 接入**（第 3 批）、**E 预览/录制/回放**、**C 目录与归属（行政区划 / 业务分组 / 目录挂载 / 区划编码映射）**。接入协议只做 gb28181 / onvif；能力（协议层）只做 预览/云台/预置位/事件订阅（云台与预置位仅客户端播放器用，web 只播放；不做国标设备侧录像查询/回放）。每完成一批、验收并提交后，再进入下一批。
+本期已落地：**G 的 `zws_user`（登录）** + **A 物模型与接入 + B 能力体系 + G 国标 SIP 配置**（第 1 批地基）、**设备/通道管理与国标配置页**（第 2 批）、**GB28181 接入**（第 3 批）、**E 预览/录制/回放**、**C 目录与归属（行政区划 / 业务分组 / 目录挂载 / 区划编码映射）**。接入协议只做 gb28181 / onvif；能力（协议层）做 预览/云台/预置位/事件订阅（云台与预置位仅客户端播放器用，web 只播放）+ GB28181 设备侧录像检索/回放（P1a）；ONVIF 设备侧录像（Profile G）为 P1b。每完成一批、验收并提交后，再进入下一批。
 
 **第三方协议库**：`3rdpart/gb28181-go`（独立 module，go.mod 用 `replace` 指向本地）、`3rdpart/onvif-go`（本模块内普通包）。业务代码通过 `internal/application/channeldrv` 的 `Driver` 接口调用，不直接依赖其内部实现细节。
 

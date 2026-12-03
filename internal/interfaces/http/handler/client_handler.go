@@ -211,7 +211,7 @@ func (h *ClientHandler) PlaybackSegments(c *gin.Context) {
 	}
 	start, _ := strconv.ParseInt(c.Query("start"), 10, 64)
 	end, _ := strconv.ParseInt(c.Query("end"), 10, 64)
-	res, err := h.record.ListCloud(c.Request.Context(), id, start, end)
+	res, err := h.record.ListPlayback(c.Request.Context(), id, start, end)
 	if err != nil {
 		response.Fail(c, 7101, err.Error())
 		return
